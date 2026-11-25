@@ -4,6 +4,7 @@
 #include <QSqlDatabase>
 #include <QString>
 #include <QVariantList>
+#include <QVariantMap>
 
 class DatabaseManager : public QObject
 {
@@ -28,15 +29,17 @@ public:
     bool addPerson(const QString &name,
                    const QString &employeeCode,
                    const QString &department,
-                   const QString &role = QStringLiteral("member"));
-    bool deletePerson(int personId);
+                   const QString &role = QStringLiteral("member"),
+                   QVariantMap *createdRecord = nullptr);
+    bool deletePerson(int personId, bool *found = nullptr);
 
     bool recordAccessLog(int personId,
                          const QString &personName,
                          const QString &livenessStatus,
                          double livenessScore,
                          double similarityScore,
-                         const QString &snapshotPath = QString());
+                         const QString &snapshotPath = QString(),
+                         QVariantMap *createdRecord = nullptr);
 
 private:
     bool ensureSchema();

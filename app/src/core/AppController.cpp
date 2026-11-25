@@ -1,18 +1,36 @@
 #include "AppController.h"
 
-#include <QDir>
+#include <QCoreApplication>
+#include <QJsonObject>
 
 #include <algorithm>
 
 AppController::AppController(QObject *parent)
     : QObject(parent)
+    , m_webServer(&m_database, &m_engine, &m_monitor, this, this)
 {
     connect(&m_monitor, &SystemMonitor::metricsUpdated, this, &AppController::telemetryChanged);
-    m_monitor.start(2000);
+    connect(&m_webServer, &WebServer::databaseMutated, this, &AppController::refreshDashboard);
 
+    if (auto *app = QCoreApplication::instance()) {
+        connect(app, &QCoreApplication::aboutToQuit, this, &AppController::shutdown);
+    }
+
+    m_monitor.start(2000);
     m_database.initialize();
     m_engine.initialize(QString(), 2);
+    m_webServer.start();
     refreshDashboard();
+}
+
+AppController::~AppController()
+{
+    shutdown();
+}
+
+void AppController::shutdown()
+{
+    m_webServer.stop();
 }
 
 QString AppController::appVersion() const
@@ -126,10 +144,14 @@ void AppController::setCpuThreadLimit(int threads)
     emit settingsChanged();
 }
 
+bool AppController::webServerRunning() const
+{
+    return m_webServer.isRunning();
+}
+
 QString AppController::webDashboardUrl() const
 {
-    const QString port = qEnvironmentVariable("FACESENTINEL_PORT", QStringLiteral("8000"));
-    return QStringLiteral("http://127.0.0.1:%1").arg(port);
+    return QStringLiteral("http://127.0.0.1:%1").arg(m_webServer.httpPort());
 }
 
 QVariantList AppController::personsList() const
@@ -169,6 +191,9 @@ bool AppController::enrollPerson(const QString &name,
         return false;
     }
     refreshDashboard();
+    QJsonObject msg;
+    msg[QStringLiteral("type")] = QStringLiteral("persons_changed");
+    m_webServer.broadcastJson(msg);
     return true;
 }
 
@@ -178,5 +203,8 @@ bool AppController::removePerson(int personId)
         return false;
     }
     refreshDashboard();
+    QJsonObject msg;
+    msg[QStringLiteral("type")] = QStringLiteral("persons_changed");
+    m_webServer.broadcastJson(msg);
     return true;
 }

@@ -114,9 +114,19 @@ async function refreshAll() {
   }
 }
 
-function connectWebSocket() {
+async function connectWebSocket() {
+  let wsPort = 8001;
+  try {
+    const health = await fetchJson("/api/health");
+    if (health.ws_port) {
+      wsPort = health.ws_port;
+    }
+  } catch {
+    wsPort = 8001;
+  }
+
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
-  const socket = new WebSocket(`${proto}//${location.host}/ws/events`);
+  const socket = new WebSocket(`${proto}//${location.hostname}:${wsPort}`);
 
   socket.addEventListener("open", () => {
     wsStatus.dataset.state = "connected";

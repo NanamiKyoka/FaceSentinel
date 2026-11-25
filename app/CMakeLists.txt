@@ -8,6 +8,8 @@ qt_add_executable(facesentinel_app
     src/core/SystemMonitor.h
     src/engine/FaceEngine.cpp
     src/engine/FaceEngine.h
+    src/server/WebServer.cpp
+    src/server/WebServer.h
     src/storage/DatabaseManager.cpp
     src/storage/DatabaseManager.h
 )
@@ -33,7 +35,9 @@ target_include_directories(facesentinel_app
         ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${CMAKE_CURRENT_SOURCE_DIR}/src/core
         ${CMAKE_CURRENT_SOURCE_DIR}/src/engine
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/server
         ${CMAKE_CURRENT_SOURCE_DIR}/src/storage
+        ${CMAKE_CURRENT_SOURCE_DIR}/third_party
         ${OpenCV_INCLUDE_DIRS}
 )
 
@@ -45,7 +49,12 @@ target_link_libraries(facesentinel_app
         Qt6::QuickControls2
         Qt6::Sql
         Qt6::Network
+        Qt6::WebSockets
         Qt6::Qml
         Qt6::QmlIntegration
         ${OpenCV_LIBS}
 )
+
+if(WIN32)
+    target_link_libraries(facesentinel_app PRIVATE ws2_32)
+endif()

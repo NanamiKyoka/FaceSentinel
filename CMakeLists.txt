@@ -16,6 +16,7 @@ find_package(Qt6 6.8 REQUIRED COMPONENTS
     QuickControls2
     Sql
     Network
+    WebSockets
     Qml
     QmlIntegration
 )

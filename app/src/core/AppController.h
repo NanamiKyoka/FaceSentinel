@@ -7,6 +7,7 @@
 
 #include "core/SystemMonitor.h"
 #include "engine/FaceEngine.h"
+#include "server/WebServer.h"
 #include "storage/DatabaseManager.h"
 
 class AppController : public QObject
@@ -35,13 +36,15 @@ class AppController : public QObject
     Q_PROPERTY(bool cameraActive READ cameraActive NOTIFY cameraStateChanged)
     Q_PROPERTY(int inferenceFpsLimit READ inferenceFpsLimit WRITE setInferenceFpsLimit NOTIFY settingsChanged)
     Q_PROPERTY(int cpuThreadLimit READ cpuThreadLimit WRITE setCpuThreadLimit NOTIFY settingsChanged)
-    Q_PROPERTY(QString webDashboardUrl READ webDashboardUrl CONSTANT)
+    Q_PROPERTY(bool webServerRunning READ webServerRunning NOTIFY stateChanged)
+    Q_PROPERTY(QString webDashboardUrl READ webDashboardUrl NOTIFY stateChanged)
 
     Q_PROPERTY(QVariantList personsList READ personsList NOTIFY dataChanged)
     Q_PROPERTY(QVariantList recentLogs READ recentLogs NOTIFY dataChanged)
 
 public:
     explicit AppController(QObject *parent = nullptr);
+    ~AppController() override;
 
     QString appVersion() const;
     QString platformLabel() const;
@@ -65,6 +68,7 @@ public:
     void setInferenceFpsLimit(int fps);
     int cpuThreadLimit() const;
     void setCpuThreadLimit(int threads);
+    bool webServerRunning() const;
     QString webDashboardUrl() const;
 
     QVariantList personsList() const;
@@ -78,6 +82,9 @@ public:
                                   const QString &department);
     Q_INVOKABLE bool removePerson(int personId);
 
+public slots:
+    void shutdown();
+
 signals:
     void telemetryChanged();
     void stateChanged();
@@ -89,6 +96,7 @@ private:
     SystemMonitor m_monitor;
     DatabaseManager m_database;
     FaceEngine m_engine;
+    WebServer m_webServer;
 
     bool m_cameraActive = false;
     int m_inferenceFpsLimit = 10;

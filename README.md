@@ -1,67 +1,60 @@
 # FaceSentinel
 
-面向 **ASUS Tinker Board 2S (RK3399)** 与桌面端的多端协同**人脸活体识别与数据库比对系统**。
+面向 **ASUS Tinker Board 2S (RK3399)** 与桌面端的 **纯 C++ 一体化人脸活体识别与数据库比对系统**。
 
 ## 核心架构
 
-系统采用“本地端侧实时识别 + 中心化数据服务 + Web 管理后台”三层结构：
+单进程 C++20 架构整合本地视觉识别、Qt 6 QML 交互界面与内嵌 HTTP/WebSocket 管理后台：
 
-1. **Qt 6 QML 本地交互终端 (`app/`)**
-   - 基于 **C++20 + Qt 6.8+ QML + OpenCV 4 + SQLite**。
-   - 画面渲染交由 **Mali-T860 MP4 (Panfrost / OpenGL ES)** 硬件加速，推理线程限核降热（A53 小核 + 2 线程 + 帧率节流）。
-   - 核心管线：**YuNet** 人脸检测与关键点对齐 → **MiniFASNet** 静默活体防伪（拦截照片/屏幕翻拍） → **SFace** 128 维特征向量提取与本地库检索。
-2. **FastAPI 后台与 Web 展示管理端 (`server/`)**
-   - 基于 **Python FastAPI + SQLModel + SQLite (WAL 模式)**，默认监听 `8000` 端口（避开板端现有 `8080` 服务）。
-   - 提供人员入库、特征管理、实时识别流水（WebSocket 推送）、设备温度与状态监控面板。
-3. **板端硬件部署脚本 (`deploy/`)**
-   - **Raspberry Pi Camera V2 (IMX219)** + `rockchip-isp1` Media Controller 拓扑初始化脚本与 systemd 单元。
+1. **视觉推理管线 (`app/src/engine/`)**
+   - **YuNet** (`cv::FaceDetectorYN`) 人脸检测与关键点对齐。
+   - **MiniFASNet** (`cv::dnn`) 静默活体防伪，识别并拦截纸质照片与屏幕翻拍攻击。
+   - **SFace** (`cv::FaceRecognizerSF`) 128 维特征向量提取与底库余弦相似度匹配。
+   - 针对 RK3399 大小核采用 A53 绑核与限线程温控（默认 2 线程）。
+2. **Qt 6 QML 本地交互界面 (`app/qml/`)**
+   - 由 **Mali-T860 MP4 (Panfrost / OpenGL ES)** 硬件加速渲染，包含实时识别视窗、人员建档、底库与防伪日志查看。
+3. **内嵌 C++ HTTP & WebSocket 服务 (`app/src/server/`)**
+   - 基于单头文件 `cpp-httplib` 与 `Qt6::WebSockets` 实现，默认 HTTP `8000` 端口 + WebSocket `8001` 端口，直接复用内存中的 `FaceEngine` 与共享 SQLite WAL 数据库（`app/src/storage/`）。
+4. **Web 管理展示前端 (`web/`)**
+   - 托管于 C++ HTTP 服务，支持响应式数据表、自动深浅色切换及 WebSocket 实时刷新（后续可扩展为 TypeScript + Vue 3 工程构建输出至 `web/dist/`）。
 
 ## 目录结构
 
 ```text
 FaceSentinel/
-├── app/                # Qt 6 QML 客户端（C++20 / CMake）
-├── server/             # FastAPI 后端 API 与 Web 管理后台
-├── models/             # ONNX 模型清单与存放目录（权重文件不入库）
+├── app/                # Qt 6 QML + C++20 一体化核心工程
+│   ├── src/
+│   │   ├── core/       # AppController 单例与板端温度监控
+│   │   ├── engine/     # OpenCV YuNet / MiniFASNet / SFace 引擎
+│   │   ├── server/     # 内嵌 HTTP (cpp-httplib) + WebSocket 服务
+│   │   └── storage/    # SQLite WAL 持久化管理
+│   ├── qml/            # FaceSentinel.UI QML 模块
+│   └── third_party/    # 单头文件依赖 (httplib.h)
+├── web/                # Web 管理后台前端静态资源
+├── models/             # ONNX 模型目录（权重文件不入库）
 ├── deploy/             # Tinker Board 2S 相机配置与 systemd 服务模板
-├── scripts/            # 模型同步、构建与部署辅助脚本
-├── CMakePresets.json   # Windows (Qt 6.11) 与 Tinker Board 2S (Qt 6.8) 构建预设
-└── README.md
+├── scripts/            # 模型同步脚本
+└── CMakePresets.json   # Windows (Qt 6.11) 与 Tinker Board 2S (Qt 6.8) 预设
 ```
-
-## 环境要求
-
-- **目标板 (Tinker Board 2S / Armbian Debian 13)**：
-  - Qt 6.8.2 (`qt6-base-dev`, `qt6-declarative-dev`, `qt6-multimedia-dev`, `libqt6sql6-sqlite`)
-  - OpenCV 4.10.0 (`libopencv-dev`)
-  - Python 3.13 (`python3-fastapi`, `python3-uvicorn`, `python3-sqlmodel`)
-  - 已加载 `rockchip_isp1` 与 `imx219` 驱动模块
-- **本机开发环境 (Windows)**：
-  - Qt 6.11.0 (`E:/ProgramFiles/Qt/6.11.0/msvc2022_64`)
-  - Visual Studio 2022 BuildTools + CMake + Ninja
-  - OpenCV 4 (`E:/ProgramFiles/vcpkg/installed/x64-windows`)
 
 ## 快速开始
 
-### 1. 同步基础模型
+### 1. 同步 ONNX 模型
 ```powershell
 .\scripts\sync_models.ps1
 ```
 
-### 2. 构建 Qt 6 QML 客户端
+### 2. 构建与运行（本机 Windows）
 ```powershell
-# Windows (需要在 VS x64 命令行或加载 vcvars64 后执行)
 cmake --preset windows-msvc-release
 cmake --build --preset windows-msvc-release
 ```
 
-### 3. 启动 Web 管理后台
-```bash
-cd server
-uvicorn app.main:app --host 0.0.0.0 --port 8000
-```
-
-### 4. 板端初始化相机流水线
+### 3. 构建与运行（Tinker Board 2S ARM64）
 ```bash
 sudo bash deploy/init_camera.sh 1920 1080
+cmake --preset tinkerboard-arm64-release
+cmake --build --preset tinkerboard-arm64-release -j4
 ```
+
+启动应用后，浏览器访问 `http://<设备IP>:8000` 即可打开 Web 管理展示后台。

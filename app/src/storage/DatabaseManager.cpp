@@ -6,7 +6,18 @@
 #include <QSqlQuery>
 #include <QStandardPaths>
 #include <QUuid>
-#include <QVariantMap>
+
+namespace {
+
+QString nonNullText(const QString &value, const QString &fallback = QStringLiteral(""))
+{
+    if (value.isNull()) {
+        return fallback;
+    }
+    return value;
+}
+
+} // namespace
 
 DatabaseManager::DatabaseManager(QObject *parent)
     : QObject(parent)
@@ -246,30 +257,53 @@ QVariantList DatabaseManager::fetchRecentLogs(int limit) const
 bool DatabaseManager::addPerson(const QString &name,
                                 const QString &employeeCode,
                                 const QString &department,
-                                const QString &role)
+                                const QString &role,
+                                QVariantMap *createdRecord)
 {
     if (!m_isOpen || name.trimmed().isEmpty()) {
         return false;
     }
 
+    const QString uuid = QUuid::createUuid().toString(QUuid::WithoutBraces);
     QSqlQuery query(QSqlDatabase::database(m_connectionName));
     query.prepare(QStringLiteral(
         "INSERT INTO persons (uuid, name, employee_code, department, role) "
         "VALUES (:uuid, :name, :code, :dept, :role);"));
-    query.bindValue(QStringLiteral(":uuid"), QUuid::createUuid().toString(QUuid::WithoutBraces));
-    query.bindValue(QStringLiteral(":name"), name.trimmed());
-    query.bindValue(QStringLiteral(":code"), employeeCode.trimmed());
-    query.bindValue(QStringLiteral(":dept"), department.trimmed());
-    query.bindValue(QStringLiteral(":role"), role.trimmed());
+    query.bindValue(QStringLiteral(":uuid"), uuid);
+    query.bindValue(QStringLiteral(":name"), nonNullText(name.trimmed()));
+    query.bindValue(QStringLiteral(":code"), nonNullText(employeeCode.trimmed()));
+    query.bindValue(QStringLiteral(":dept"), nonNullText(department.trimmed()));
+    query.bindValue(QStringLiteral(":role"), nonNullText(role.trimmed(), QStringLiteral("member")));
 
     if (!query.exec()) {
         m_lastError = query.lastError().text();
         return false;
     }
+
+    if (createdRecord) {
+        const int insertedId = query.lastInsertId().toInt();
+        QSqlQuery fetch(QSqlDatabase::database(m_connectionName));
+        fetch.prepare(QStringLiteral(
+            "SELECT id, uuid, name, employee_code, department, role, is_active, created_at "
+            "FROM persons WHERE id = :id;"));
+        fetch.bindValue(QStringLiteral(":id"), insertedId);
+        if (fetch.exec() && fetch.next()) {
+            (*createdRecord)[QStringLiteral("id")] = fetch.value(0).toInt();
+            (*createdRecord)[QStringLiteral("uuid")] = fetch.value(1).toString();
+            (*createdRecord)[QStringLiteral("name")] = fetch.value(2).toString();
+            (*createdRecord)[QStringLiteral("employee_code")] = fetch.value(3).toString();
+            (*createdRecord)[QStringLiteral("department")] = fetch.value(4).toString();
+            (*createdRecord)[QStringLiteral("role")] = fetch.value(5).toString();
+            (*createdRecord)[QStringLiteral("is_active")] = fetch.value(6).toInt();
+            (*createdRecord)[QStringLiteral("created_at")] = fetch.value(7).toString();
+            (*createdRecord)[QStringLiteral("embedding_count")] = 0;
+        }
+    }
+
     return true;
 }
 
-bool DatabaseManager::deletePerson(int personId)
+bool DatabaseManager::deletePerson(int personId, bool *found)
 {
     if (!m_isOpen) {
         return false;
@@ -281,7 +315,11 @@ bool DatabaseManager::deletePerson(int personId)
         m_lastError = query.lastError().text();
         return false;
     }
-    return true;
+    const bool existed = query.numRowsAffected() > 0;
+    if (found) {
+        *found = existed;
+    }
+    return existed;
 }
 
 bool DatabaseManager::recordAccessLog(int personId,
@@ -289,7 +327,8 @@ bool DatabaseManager::recordAccessLog(int personId,
                                       const QString &livenessStatus,
                                       double livenessScore,
                                       double similarityScore,
-                                      const QString &snapshotPath)
+                                      const QString &snapshotPath,
+                                      QVariantMap *createdRecord)
 {
     if (!m_isOpen) {
         return false;
@@ -304,15 +343,35 @@ bool DatabaseManager::recordAccessLog(int personId,
     } else {
         query.bindValue(QStringLiteral(":pid"), QVariant(QMetaType::fromType<int>()));
     }
-    query.bindValue(QStringLiteral(":pname"), personName);
-    query.bindValue(QStringLiteral(":lstatus"), livenessStatus);
+    query.bindValue(QStringLiteral(":pname"), nonNullText(personName, QStringLiteral("未知人员")));
+    query.bindValue(QStringLiteral(":lstatus"), nonNullText(livenessStatus, QStringLiteral("UNKNOWN")));
     query.bindValue(QStringLiteral(":lscore"), livenessScore);
     query.bindValue(QStringLiteral(":sscore"), similarityScore);
-    query.bindValue(QStringLiteral(":spath"), snapshotPath);
+    query.bindValue(QStringLiteral(":spath"), nonNullText(snapshotPath));
 
     if (!query.exec()) {
         m_lastError = query.lastError().text();
         return false;
     }
+
+    if (createdRecord) {
+        const int insertedId = query.lastInsertId().toInt();
+        QSqlQuery fetch(QSqlDatabase::database(m_connectionName));
+        fetch.prepare(QStringLiteral(
+            "SELECT id, person_id, person_name, liveness_status, liveness_score, similarity_score, snapshot_path, created_at "
+            "FROM access_logs WHERE id = :id;"));
+        fetch.bindValue(QStringLiteral(":id"), insertedId);
+        if (fetch.exec() && fetch.next()) {
+            (*createdRecord)[QStringLiteral("id")] = fetch.value(0).toInt();
+            (*createdRecord)[QStringLiteral("person_id")] = fetch.value(1).isNull() ? QVariant() : fetch.value(1).toInt();
+            (*createdRecord)[QStringLiteral("person_name")] = fetch.value(2).toString();
+            (*createdRecord)[QStringLiteral("liveness_status")] = fetch.value(3).toString();
+            (*createdRecord)[QStringLiteral("liveness_score")] = fetch.value(4).toDouble();
+            (*createdRecord)[QStringLiteral("similarity_score")] = fetch.value(5).toDouble();
+            (*createdRecord)[QStringLiteral("snapshot_path")] = fetch.value(6).toString();
+            (*createdRecord)[QStringLiteral("created_at")] = fetch.value(7).toString();
+        }
+    }
+
     return true;
 }

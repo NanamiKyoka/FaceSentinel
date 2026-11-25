@@ -6,7 +6,7 @@ cmake-build-*/
 CMakeUserPresets.json
 compile_commands.json
 
-# Model weights & runtime data (large binaries or local DBs)
+# Model weights & runtime data
 models/*.onnx
 models/*.param
 models/*.bin
@@ -20,18 +20,9 @@ data/
 snapshots/
 media/
 
-# Python / Web server
-.venv/
-venv/
-**/__pycache__/
-*.py[cod]
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
-
-# Node / Web frontend (if built later)
-node_modules/
-dist/
+# Node / Web frontend
+web/node_modules/
+web/dist/
 
 # Logs and temp files
 *.log

@@ -1,3 +1,4 @@
+#include <QDebug>
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
 
@@ -12,9 +13,13 @@ int main(int argc, char *argv[])
         &engine,
         &QQmlApplicationEngine::objectCreationFailed,
         &app,
-        []() { QCoreApplication::exit(-1); },
+        []() {
+            qCritical() << "Failed to load FaceSentinel.UI/Main";
+            QCoreApplication::exit(-1);
+        },
         Qt::QueuedConnection);
 
     engine.loadFromModule("FaceSentinel.UI", "Main");
+    qInfo() << "FaceSentinel started, rootObjects=" << engine.rootObjects().size();
     return app.exec();
 }
