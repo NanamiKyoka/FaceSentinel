@@ -1,0 +1,13 @@
+[Unit]
+Description=FaceSentinel x11vnc Server (Port 5901)
+After=facesentinel-xvfb.service
+Requires=facesentinel-xvfb.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/x11vnc -display :98 -no6 -listen 0.0.0.0 -allow 192.168.31. -rfbauth /etc/facesentinel-vnc.pass -forever -shared -rfbport 5901 -noxdamage -quiet -desktop FaceSentinel
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

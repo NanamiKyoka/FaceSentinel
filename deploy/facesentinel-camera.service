@@ -6,7 +6,7 @@ Wants=dev-media0.device
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/usr/bin/bash /opt/facesentinel/deploy/init_camera.sh 1920 1080
+ExecStart=/usr/bin/bash /opt/facesentinel/deploy/init_camera.sh 1280 720
 
 [Install]
 WantedBy=multi-user.target
