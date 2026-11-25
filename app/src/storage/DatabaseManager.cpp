@@ -1,0 +1,318 @@
+#include "DatabaseManager.h"
+
+#include <QDir>
+#include <QFileInfo>
+#include <QSqlError>
+#include <QSqlQuery>
+#include <QStandardPaths>
+#include <QUuid>
+#include <QVariantMap>
+
+DatabaseManager::DatabaseManager(QObject *parent)
+    : QObject(parent)
+    , m_connectionName(QStringLiteral("facesentinel_sqlite"))
+{
+}
+
+DatabaseManager::~DatabaseManager()
+{
+    if (QSqlDatabase::contains(m_connectionName)) {
+        {
+            QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+            if (db.isOpen()) {
+                db.close();
+            }
+        }
+        QSqlDatabase::removeDatabase(m_connectionName);
+    }
+}
+
+bool DatabaseManager::initialize(const QString &dbPathOverride)
+{
+    QString targetPath = dbPathOverride;
+    if (targetPath.isEmpty()) {
+        targetPath = qEnvironmentVariable("FACESENTINEL_DB_PATH");
+    }
+    if (targetPath.isEmpty()) {
+        const QString baseDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+        targetPath = QDir(baseDir).filePath(QStringLiteral("facesentinel.db"));
+    }
+
+    const QFileInfo fi(targetPath);
+    QDir().mkpath(fi.absolutePath());
+    m_dbPath = fi.absoluteFilePath();
+
+    QSqlDatabase db = QSqlDatabase::contains(m_connectionName)
+        ? QSqlDatabase::database(m_connectionName)
+        : QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), m_connectionName);
+
+    db.setDatabaseName(m_dbPath);
+    if (!db.open()) {
+        m_lastError = db.lastError().text();
+        m_isOpen = false;
+        return false;
+    }
+
+    QSqlQuery pragma(db);
+    pragma.exec(QStringLiteral("PRAGMA journal_mode=WAL;"));
+    pragma.exec(QStringLiteral("PRAGMA synchronous=NORMAL;"));
+    pragma.exec(QStringLiteral("PRAGMA foreign_keys=ON;"));
+
+    m_isOpen = ensureSchema();
+    return m_isOpen;
+}
+
+bool DatabaseManager::ensureSchema()
+{
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName);
+    QSqlQuery query(db);
+
+    const QStringList ddlStatements = {
+        QStringLiteral(R"sql(
+            CREATE TABLE IF NOT EXISTS persons (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                uuid TEXT NOT NULL UNIQUE,
+                name TEXT NOT NULL,
+                employee_code TEXT NOT NULL DEFAULT '',
+                department TEXT NOT NULL DEFAULT '',
+                role TEXT NOT NULL DEFAULT 'member',
+                photo_path TEXT NOT NULL DEFAULT '',
+                is_active INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+            );
+        )sql"),
+        QStringLiteral(R"sql(
+            CREATE TABLE IF NOT EXISTS face_embeddings (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                person_id INTEGER NOT NULL,
+                vector_blob BLOB NOT NULL,
+                model_name TEXT NOT NULL DEFAULT 'sface_2021dec',
+                created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+                FOREIGN KEY (person_id) REFERENCES persons(id) ON DELETE CASCADE
+            );
+        )sql"),
+        QStringLiteral(R"sql(
+            CREATE TABLE IF NOT EXISTS access_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                person_id INTEGER,
+                person_name TEXT NOT NULL DEFAULT '未知人员',
+                liveness_status TEXT NOT NULL DEFAULT 'UNKNOWN',
+                liveness_score REAL NOT NULL DEFAULT 0.0,
+                similarity_score REAL NOT NULL DEFAULT 0.0,
+                snapshot_path TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+                FOREIGN KEY (person_id) REFERENCES persons(id) ON DELETE SET NULL
+            );
+        )sql"),
+        QStringLiteral(R"sql(
+            CREATE TABLE IF NOT EXISTS system_config (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+        )sql")
+    };
+
+    for (const QString &sql : ddlStatements) {
+        if (!query.exec(sql)) {
+            m_lastError = query.lastError().text();
+            return false;
+        }
+    }
+
+    return true;
+}
+
+bool DatabaseManager::isOpen() const
+{
+    return m_isOpen;
+}
+
+QString DatabaseManager::databasePath() const
+{
+    return m_dbPath;
+}
+
+QString DatabaseManager::lastError() const
+{
+    return m_lastError;
+}
+
+int DatabaseManager::personCount() const
+{
+    if (!m_isOpen) {
+        return 0;
+    }
+    QSqlQuery query(QSqlDatabase::database(m_connectionName));
+    if (query.exec(QStringLiteral("SELECT COUNT(*) FROM persons WHERE is_active = 1;")) && query.next()) {
+        return query.value(0).toInt();
+    }
+    return 0;
+}
+
+int DatabaseManager::todayAccessCount() const
+{
+    if (!m_isOpen) {
+        return 0;
+    }
+    QSqlQuery query(QSqlDatabase::database(m_connectionName));
+    if (query.exec(QStringLiteral(
+            "SELECT COUNT(*) FROM access_logs WHERE date(created_at) = date('now', 'localtime');"))
+        && query.next()) {
+        return query.value(0).toInt();
+    }
+    return 0;
+}
+
+int DatabaseManager::spoofBlockedCount() const
+{
+    if (!m_isOpen) {
+        return 0;
+    }
+    QSqlQuery query(QSqlDatabase::database(m_connectionName));
+    if (query.exec(QStringLiteral(
+            "SELECT COUNT(*) FROM access_logs WHERE liveness_status IN ('PAPER_SPOOF', 'SCREEN_SPOOF');"))
+        && query.next()) {
+        return query.value(0).toInt();
+    }
+    return 0;
+}
+
+QVariantList DatabaseManager::fetchPersons(int limit) const
+{
+    QVariantList items;
+    if (!m_isOpen) {
+        return items;
+    }
+
+    QSqlQuery query(QSqlDatabase::database(m_connectionName));
+    query.prepare(QStringLiteral(
+        "SELECT p.id, p.uuid, p.name, p.employee_code, p.department, p.role, p.created_at, "
+        "(SELECT COUNT(*) FROM face_embeddings e WHERE e.person_id = p.id) AS embedding_count "
+        "FROM persons p WHERE p.is_active = 1 ORDER BY p.id DESC LIMIT :limit;"));
+    query.bindValue(QStringLiteral(":limit"), limit);
+
+    if (!query.exec()) {
+        return items;
+    }
+
+    while (query.next()) {
+        QVariantMap row;
+        row[QStringLiteral("id")] = query.value(0).toInt();
+        row[QStringLiteral("uuid")] = query.value(1).toString();
+        row[QStringLiteral("name")] = query.value(2).toString();
+        row[QStringLiteral("employeeCode")] = query.value(3).toString();
+        row[QStringLiteral("department")] = query.value(4).toString();
+        row[QStringLiteral("role")] = query.value(5).toString();
+        row[QStringLiteral("createdAt")] = query.value(6).toString();
+        row[QStringLiteral("embeddingCount")] = query.value(7).toInt();
+        items.append(row);
+    }
+
+    return items;
+}
+
+QVariantList DatabaseManager::fetchRecentLogs(int limit) const
+{
+    QVariantList items;
+    if (!m_isOpen) {
+        return items;
+    }
+
+    QSqlQuery query(QSqlDatabase::database(m_connectionName));
+    query.prepare(QStringLiteral(
+        "SELECT id, person_id, person_name, liveness_status, liveness_score, similarity_score, created_at "
+        "FROM access_logs ORDER BY id DESC LIMIT :limit;"));
+    query.bindValue(QStringLiteral(":limit"), limit);
+
+    if (!query.exec()) {
+        return items;
+    }
+
+    while (query.next()) {
+        QVariantMap row;
+        row[QStringLiteral("id")] = query.value(0).toInt();
+        row[QStringLiteral("personId")] = query.value(1).toInt();
+        row[QStringLiteral("personName")] = query.value(2).toString();
+        row[QStringLiteral("livenessStatus")] = query.value(3).toString();
+        row[QStringLiteral("livenessScore")] = query.value(4).toDouble();
+        row[QStringLiteral("similarityScore")] = query.value(5).toDouble();
+        row[QStringLiteral("createdAt")] = query.value(6).toString();
+        items.append(row);
+    }
+
+    return items;
+}
+
+bool DatabaseManager::addPerson(const QString &name,
+                                const QString &employeeCode,
+                                const QString &department,
+                                const QString &role)
+{
+    if (!m_isOpen || name.trimmed().isEmpty()) {
+        return false;
+    }
+
+    QSqlQuery query(QSqlDatabase::database(m_connectionName));
+    query.prepare(QStringLiteral(
+        "INSERT INTO persons (uuid, name, employee_code, department, role) "
+        "VALUES (:uuid, :name, :code, :dept, :role);"));
+    query.bindValue(QStringLiteral(":uuid"), QUuid::createUuid().toString(QUuid::WithoutBraces));
+    query.bindValue(QStringLiteral(":name"), name.trimmed());
+    query.bindValue(QStringLiteral(":code"), employeeCode.trimmed());
+    query.bindValue(QStringLiteral(":dept"), department.trimmed());
+    query.bindValue(QStringLiteral(":role"), role.trimmed());
+
+    if (!query.exec()) {
+        m_lastError = query.lastError().text();
+        return false;
+    }
+    return true;
+}
+
+bool DatabaseManager::deletePerson(int personId)
+{
+    if (!m_isOpen) {
+        return false;
+    }
+    QSqlQuery query(QSqlDatabase::database(m_connectionName));
+    query.prepare(QStringLiteral("DELETE FROM persons WHERE id = :id;"));
+    query.bindValue(QStringLiteral(":id"), personId);
+    if (!query.exec()) {
+        m_lastError = query.lastError().text();
+        return false;
+    }
+    return true;
+}
+
+bool DatabaseManager::recordAccessLog(int personId,
+                                      const QString &personName,
+                                      const QString &livenessStatus,
+                                      double livenessScore,
+                                      double similarityScore,
+                                      const QString &snapshotPath)
+{
+    if (!m_isOpen) {
+        return false;
+    }
+    QSqlQuery query(QSqlDatabase::database(m_connectionName));
+    query.prepare(QStringLiteral(
+        "INSERT INTO access_logs (person_id, person_name, liveness_status, liveness_score, similarity_score, snapshot_path) "
+        "VALUES (:pid, :pname, :lstatus, :lscore, :sscore, :spath);"));
+
+    if (personId > 0) {
+        query.bindValue(QStringLiteral(":pid"), personId);
+    } else {
+        query.bindValue(QStringLiteral(":pid"), QVariant(QMetaType::fromType<int>()));
+    }
+    query.bindValue(QStringLiteral(":pname"), personName);
+    query.bindValue(QStringLiteral(":lstatus"), livenessStatus);
+    query.bindValue(QStringLiteral(":lscore"), livenessScore);
+    query.bindValue(QStringLiteral(":sscore"), similarityScore);
+    query.bindValue(QStringLiteral(":spath"), snapshotPath);
+
+    if (!query.exec()) {
+        m_lastError = query.lastError().text();
+        return false;
+    }
+    return true;
+}

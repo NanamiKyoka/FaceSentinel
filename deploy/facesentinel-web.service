@@ -1,0 +1,16 @@
+[Unit]
+Description=FaceSentinel Web Dashboard & FastAPI Server
+After=network-online.target facesentinel-camera.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/facesentinel/server
+Environment=FACESENTINEL_DB_PATH=/opt/facesentinel/data/facesentinel.db
+Environment=FACESENTINEL_PORT=8000
+ExecStart=/usr/bin/python3 -m uvicorn app.main:app --host 0.0.0.0 --port 8000
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

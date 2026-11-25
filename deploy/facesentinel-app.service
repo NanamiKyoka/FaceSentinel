@@ -1,0 +1,19 @@
+[Unit]
+Description=FaceSentinel Qt6 QML Edge Recognition Client
+After=graphical.target facesentinel-camera.service facesentinel-web.service
+Wants=facesentinel-camera.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/facesentinel
+# 将推理客户端绑定到 4 个 Cortex-A53 小核并限制 OpenCV 线程，避免 RK3399 大核过热
+CPUAffinity=0 1 2 3
+Environment=FACESENTINEL_DB_PATH=/opt/facesentinel/data/facesentinel.db
+Environment=FACESENTINEL_MODELS_DIR=/opt/facesentinel/models
+Environment=OMP_NUM_THREADS=2
+ExecStart=/opt/facesentinel/bin/facesentinel_app
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=graphical.target

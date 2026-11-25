@@ -1,0 +1,52 @@
+# Build outputs
+build/
+**/build/
+out/
+cmake-build-*/
+CMakeUserPresets.json
+compile_commands.json
+
+# Model weights & runtime data (large binaries or local DBs)
+models/*.onnx
+models/*.param
+models/*.bin
+models/*.dat
+data/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+snapshots/
+media/
+
+# Python / Web server
+.venv/
+venv/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Node / Web frontend (if built later)
+node_modules/
+dist/
+
+# Logs and temp files
+*.log
+*.tmp
+*.temp
+*.pid
+
+# Secrets & local overrides
+.env
+.env.local
+
+# IDE & OS
+.vscode/
+.vs/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini

@@ -1,0 +1,12 @@
+[Unit]
+Description=FaceSentinel RKISP1 + IMX219 Camera Pipeline Setup
+After=systemd-modules-load.service dev-media0.device
+Wants=dev-media0.device
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/bash /opt/facesentinel/deploy/init_camera.sh 1920 1080
+
+[Install]
+WantedBy=multi-user.target
