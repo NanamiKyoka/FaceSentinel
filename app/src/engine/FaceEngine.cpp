@@ -2,12 +2,44 @@
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFileInfo>
 
 #include <opencv2/imgproc.hpp>
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+
+float FaceEngine::LivenessResult::bestConfidence() const
+{
+    switch (label) {
+    case LivenessClass::RealFace:
+        return realScore;
+    case LivenessClass::PaperSpoof:
+        return paperScore;
+    case LivenessClass::ScreenSpoof:
+        return screenScore;
+    case LivenessClass::Unknown:
+    default:
+        return 0.0f;
+    }
+}
+
+QString FaceEngine::LivenessResult::statusCode() const
+{
+    switch (label) {
+    case LivenessClass::RealFace:
+        return QStringLiteral("REAL");
+    case LivenessClass::PaperSpoof:
+        return QStringLiteral("PAPER_SPOOF");
+    case LivenessClass::ScreenSpoof:
+        return QStringLiteral("SCREEN_SPOOF");
+    case LivenessClass::Unknown:
+    default:
+        return QStringLiteral("UNKNOWN");
+    }
+}
 
 FaceEngine::FaceEngine(QObject *parent)
     : QObject(parent)
@@ -16,6 +48,7 @@ FaceEngine::FaceEngine(QObject *parent)
 
 bool FaceEngine::initialize(const QString &modelsDirOverride, int maxCpuThreads)
 {
+    std::lock_guard<std::mutex> lock(m_inferMutex);
     setThreadLimit(maxCpuThreads);
     m_modelsDir = resolveModelsDirectory(modelsDirOverride);
 
@@ -37,7 +70,7 @@ bool FaceEngine::initialize(const QString &modelsDirOverride, int maxCpuThreads)
                 yunetPath.toStdString(),
                 "",
                 cv::Size(320, 320),
-                0.6f,
+                0.65f,
                 0.3f,
                 5000,
                 cv::dnn::DNN_BACKEND_OPENCV,
@@ -129,6 +162,76 @@ QString FaceEngine::statusSummary() const
     return parts.join(QStringLiteral(" · "));
 }
 
+void FaceEngine::setDatabaseEmbeddings(std::vector<StoredFace> faces)
+{
+    std::lock_guard<std::mutex> lock(m_dbMutex);
+    m_storedFaces = std::move(faces);
+}
+
+int FaceEngine::loadedEmbeddingCount() const
+{
+    std::lock_guard<std::mutex> lock(m_dbMutex);
+    return static_cast<int>(m_storedFaces.size());
+}
+
+bool FaceEngine::detectLargestFace(const cv::Mat &frameBgr, cv::Mat &faceRowOut, cv::Rect &boxOut, float &scoreOut)
+{
+    if (!m_detectorReady || frameBgr.empty()) {
+        return false;
+    }
+
+    std::lock_guard<std::mutex> lock(m_inferMutex);
+    if (!m_detectorReady || m_detector.empty()) {
+        return false;
+    }
+
+    constexpr int kDetectMaxWidth = 480;
+    float scale = 1.0f;
+    cv::Mat detectImg = frameBgr;
+    if (frameBgr.cols > kDetectMaxWidth) {
+        scale = static_cast<float>(kDetectMaxWidth) / static_cast<float>(frameBgr.cols);
+        const int scaledH = std::max(1, static_cast<int>(std::lround(frameBgr.rows * scale)));
+        cv::resize(frameBgr, detectImg, cv::Size(kDetectMaxWidth, scaledH), 0, 0, cv::INTER_LINEAR);
+    }
+
+    cv::Mat faces;
+    m_detector->setInputSize(detectImg.size());
+    m_detector->detect(detectImg, faces);
+    if (faces.empty() || faces.rows <= 0) {
+        return false;
+    }
+
+    int bestRow = 0;
+    float bestArea = 0.0f;
+    for (int r = 0; r < faces.rows; ++r) {
+        const float w = faces.at<float>(r, 2);
+        const float h = faces.at<float>(r, 3);
+        const float area = w * h;
+        if (area > bestArea) {
+            bestArea = area;
+            bestRow = r;
+        }
+    }
+
+    cv::Mat row = faces.row(bestRow).clone();
+    if (scale != 1.0f) {
+        const float invScale = 1.0f / scale;
+        for (int c = 0; c < 14; ++c) {
+            row.at<float>(0, c) *= invScale;
+        }
+    }
+
+    const int x = std::clamp(static_cast<int>(std::lround(row.at<float>(0, 0))), 0, frameBgr.cols - 1);
+    const int y = std::clamp(static_cast<int>(std::lround(row.at<float>(0, 1))), 0, frameBgr.rows - 1);
+    const int w = std::clamp(static_cast<int>(std::lround(row.at<float>(0, 2))), 1, frameBgr.cols - x);
+    const int h = std::clamp(static_cast<int>(std::lround(row.at<float>(0, 3))), 1, frameBgr.rows - y);
+
+    faceRowOut = row;
+    boxOut = cv::Rect(x, y, w, h);
+    scoreOut = row.at<float>(0, 14);
+    return w >= 20 && h >= 20;
+}
+
 FaceEngine::LivenessResult FaceEngine::checkLiveness(const cv::Mat &frameBgr, const cv::Rect &faceBox)
 {
     LivenessResult result;
@@ -136,6 +239,7 @@ FaceEngine::LivenessResult FaceEngine::checkLiveness(const cv::Mat &frameBgr, co
         return result;
     }
 
+    std::lock_guard<std::mutex> lock(m_inferMutex);
     auto inferBranch = [&frameBgr, &faceBox](cv::dnn::Net &net, float scale, cv::Vec3f &probs) -> bool {
         const cv::Rect roi = expandBox(frameBgr.cols, frameBgr.rows, faceBox, scale);
         if (roi.width <= 0 || roi.height <= 0) {
@@ -189,6 +293,109 @@ FaceEngine::LivenessResult FaceEngine::checkLiveness(const cv::Mat &frameBgr, co
         result.label = LivenessClass::ScreenSpoof;
     }
     return result;
+}
+
+bool FaceEngine::extractFeature(const cv::Mat &frameBgr, const cv::Mat &faceRow, cv::Mat &featureOut)
+{
+    if (!m_recognizerReady || frameBgr.empty() || faceRow.empty()) {
+        return false;
+    }
+
+    std::lock_guard<std::mutex> lock(m_inferMutex);
+    if (!m_recognizerReady || m_recognizer.empty()) {
+        return false;
+    }
+
+    cv::Mat aligned;
+    m_recognizer->alignCrop(frameBgr, faceRow, aligned);
+    if (aligned.empty()) {
+        return false;
+    }
+
+    cv::Mat feature;
+    m_recognizer->feature(aligned, feature);
+    if (feature.empty()) {
+        return false;
+    }
+
+    featureOut = feature.clone();
+    return true;
+}
+
+FaceEngine::AnalysisResult FaceEngine::analyzeFrame(const cv::Mat &frameBgr,
+                                                    bool runRecognition,
+                                                    double matchThreshold)
+{
+    QElapsedTimer timer;
+    timer.start();
+
+    AnalysisResult res;
+    if (!detectLargestFace(frameBgr, res.faceRow, res.box, res.detScore)) {
+        res.elapsedMs = static_cast<double>(timer.nsecsElapsed()) / 1e6;
+        return res;
+    }
+
+    res.faceFound = true;
+    res.liveness = checkLiveness(frameBgr, res.box);
+
+    if (runRecognition && (res.liveness.isReal() || !m_livenessReady)) {
+        if (extractFeature(frameBgr, res.faceRow, res.feature)) {
+            std::vector<StoredFace> candidates;
+            {
+                std::lock_guard<std::mutex> dbLock(m_dbMutex);
+                candidates = m_storedFaces;
+            }
+
+            if (m_recognizerReady && !candidates.empty()) {
+                std::lock_guard<std::mutex> inferLock(m_inferMutex);
+                double bestScore = -1.0;
+                int bestIdx = -1;
+                for (size_t i = 0; i < candidates.size(); ++i) {
+                    if (candidates[i].feature.empty()) {
+                        continue;
+                    }
+                    const double score = m_recognizer->match(
+                        res.feature,
+                        candidates[i].feature,
+                        cv::FaceRecognizerSF::FR_COSINE);
+                    if (score > bestScore) {
+                        bestScore = score;
+                        bestIdx = static_cast<int>(i);
+                    }
+                }
+                if (bestIdx >= 0 && bestScore >= matchThreshold) {
+                    res.matchedPersonId = candidates[bestIdx].personId;
+                    res.matchedName = candidates[bestIdx].name;
+                    res.similarity = static_cast<float>(bestScore);
+                } else if (bestIdx >= 0 && bestScore > 0.0) {
+                    res.similarity = static_cast<float>(bestScore);
+                }
+            }
+        }
+    }
+
+    res.elapsedMs = static_cast<double>(timer.nsecsElapsed()) / 1e6;
+    return res;
+}
+
+QByteArray FaceEngine::featureToBytes(const cv::Mat &feature)
+{
+    if (feature.empty()) {
+        return {};
+    }
+    cv::Mat flat = feature.isContinuous() ? feature : feature.clone();
+    return QByteArray(reinterpret_cast<const char *>(flat.data), static_cast<qsizetype>(flat.total() * flat.elemSize()));
+}
+
+cv::Mat FaceEngine::bytesToFeature(const QByteArray &blob)
+{
+    if (blob.isEmpty() || (blob.size() % static_cast<int>(sizeof(float))) != 0) {
+        return {};
+    }
+    const int cols = static_cast<int>(blob.size() / sizeof(float));
+    cv::Mat mat(1, cols, CV_32F);
+    std::memcpy(mat.data, blob.constData(), static_cast<size_t>(blob.size()));
+    return mat;
 }
 
 QString FaceEngine::resolveModelsDirectory(const QString &overrideDir) const

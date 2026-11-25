@@ -12,6 +12,7 @@
 #include "httplib.h"
 
 #include "core/SystemMonitor.h"
+#include "engine/CameraWorker.h"
 #include "engine/FaceEngine.h"
 #include "storage/DatabaseManager.h"
 
@@ -27,7 +28,11 @@
 #include <QWebSocket>
 #include <QWebSocketServer>
 
+#include <opencv2/imgcodecs.hpp>
+
 #include <chrono>
+#include <thread>
+#include <vector>
 
 namespace {
 
@@ -53,12 +58,14 @@ QByteArray jsonBytes(const QJsonArray &arr)
 WebServer::WebServer(DatabaseManager *database,
                      FaceEngine *engine,
                      SystemMonitor *monitor,
+                     CameraWorker *camera,
                      QObject *controllerObject,
                      QObject *parent)
     : QObject(parent)
     , m_database(database)
     , m_engine(engine)
     , m_monitor(monitor)
+    , m_camera(camera)
     , m_controllerObject(controllerObject)
 {
     m_httpPort = static_cast<quint16>(envPort("FACESENTINEL_PORT", 8000));
@@ -264,6 +271,8 @@ void WebServer::setupRoutes()
                 obj[QStringLiteral("platform")] = m_monitor->platformLabel();
                 obj[QStringLiteral("db_path")] = m_database->databasePath();
                 obj[QStringLiteral("engine")] = m_engine->statusSummary();
+                obj[QStringLiteral("camera_active")] = m_camera ? m_camera->isRunning() : false;
+                obj[QStringLiteral("embeddings_loaded")] = m_engine->loadedEmbeddingCount();
                 obj[QStringLiteral("ws_port")] = static_cast<int>(m_wsPort);
                 const double temp = m_monitor->cpuTempC();
                 obj[QStringLiteral("cpu_temp_c")] = temp >= 0.0 ? QJsonValue(temp) : QJsonValue(QJsonValue::Null);
@@ -294,6 +303,49 @@ void WebServer::setupRoutes()
             Qt::BlockingQueuedConnection);
 
         res.set_content(body.constData(), body.size(), "application/json; charset=utf-8");
+    });
+
+    m_http->Get("/api/snapshot.jpg", [this](const httplib::Request &, httplib::Response &res) {
+        if (m_stopping.load() || !m_camera) {
+            res.status = 503;
+            return;
+        }
+        QByteArray jpeg;
+        if (!m_camera->encodeLatestJpeg(jpeg, 82)) {
+            res.status = 503;
+            res.set_content("{\"detail\":\"Camera frame unavailable\"}", "application/json; charset=utf-8");
+            return;
+        }
+        res.set_header("Cache-Control", "no-store");
+        res.set_content(jpeg.constData(), jpeg.size(), "image/jpeg");
+    });
+
+    m_http->Get("/api/stream", [this](const httplib::Request &, httplib::Response &res) {
+        if (m_stopping.load() || !m_camera) {
+            res.status = 503;
+            return;
+        }
+        res.set_header("Cache-Control", "no-store");
+        res.set_chunked_content_provider(
+            "multipart/x-mixed-replace; boundary=frame",
+            [this](size_t, httplib::DataSink &sink) {
+                while (!m_stopping.load() && m_camera && m_camera->isRunning()) {
+                    QByteArray jpeg;
+                    if (m_camera->encodeLatestJpeg(jpeg, 75)) {
+                        const std::string header =
+                            "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                            + std::to_string(jpeg.size()) + "\r\n\r\n";
+                        if (!sink.write(header.data(), header.size())
+                            || !sink.write(jpeg.constData(), static_cast<size_t>(jpeg.size()))
+                            || !sink.write("\r\n", 2)) {
+                            return false;
+                        }
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                }
+                sink.done();
+                return true;
+            });
     });
 
     m_http->Get("/api/persons", [this](const httplib::Request &req, httplib::Response &res) {
@@ -379,6 +431,86 @@ void WebServer::setupRoutes()
         if (!created) {
             res.status = 500;
             res.set_content("{\"detail\":\"Failed to create person\"}", "application/json; charset=utf-8");
+            return;
+        }
+        res.status = 201;
+        res.set_content(body.constData(), body.size(), "application/json; charset=utf-8");
+    });
+
+    m_http->Post("/api/persons/enroll_photo", [this](const httplib::Request &req, httplib::Response &res) {
+        if (m_stopping.load()) {
+            res.status = 503;
+            return;
+        }
+        if (!req.has_file("photo") || !req.has_file("name")) {
+            res.status = 400;
+            res.set_content("{\"detail\":\"Missing name or photo file\"}", "application/json; charset=utf-8");
+            return;
+        }
+
+        const QString name = QString::fromStdString(req.get_file_value("name").content).trimmed();
+        if (name.isEmpty()) {
+            res.status = 400;
+            res.set_content("{\"detail\":\"Name is required\"}", "application/json; charset=utf-8");
+            return;
+        }
+        const QString code = req.has_file("employee_code")
+            ? QString::fromStdString(req.get_file_value("employee_code").content).trimmed()
+            : QStringLiteral("");
+        const QString dept = req.has_file("department")
+            ? QString::fromStdString(req.get_file_value("department").content).trimmed()
+            : QStringLiteral("");
+
+        const auto photo = req.get_file_value("photo");
+        std::vector<uchar> rawBytes(photo.content.begin(), photo.content.end());
+        cv::Mat img = cv::imdecode(rawBytes, cv::IMREAD_COLOR);
+        if (img.empty()) {
+            res.status = 400;
+            res.set_content("{\"detail\":\"Invalid image file\"}", "application/json; charset=utf-8");
+            return;
+        }
+
+        cv::Mat faceRow;
+        cv::Rect box;
+        float score = 0.0f;
+        if (!m_engine->detectLargestFace(img, faceRow, box, score)) {
+            res.status = 400;
+            res.set_content("{\"detail\":\"No face detected in photo\"}", "application/json; charset=utf-8");
+            return;
+        }
+
+        cv::Mat feature;
+        if (!m_engine->extractFeature(img, faceRow, feature)) {
+            res.status = 500;
+            res.set_content("{\"detail\":\"SFace recognizer not ready\"}", "application/json; charset=utf-8");
+            return;
+        }
+        const QByteArray blob = FaceEngine::featureToBytes(feature);
+
+        bool created = false;
+        QByteArray body;
+        QMetaObject::invokeMethod(
+            m_controllerObject,
+            [&]() {
+                QVariantMap record;
+                if (m_database->addPerson(name, code, dept, QStringLiteral("member"), &record)) {
+                    const int pid = record.value(QStringLiteral("id")).toInt();
+                    if (m_database->saveEmbedding(pid, blob)) {
+                        record[QStringLiteral("embedding_count")] = 1;
+                        body = jsonBytes(QJsonObject::fromVariantMap(record));
+                        created = true;
+                        emit databaseMutated();
+                        QJsonObject wsMsg;
+                        wsMsg[QStringLiteral("type")] = QStringLiteral("persons_changed");
+                        broadcastJson(wsMsg);
+                    }
+                }
+            },
+            Qt::BlockingQueuedConnection);
+
+        if (!created) {
+            res.status = 500;
+            res.set_content("{\"detail\":\"Failed to save enrolled person\"}", "application/json; charset=utf-8");
             return;
         }
         res.status = 201;

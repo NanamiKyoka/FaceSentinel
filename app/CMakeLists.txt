@@ -6,6 +6,10 @@ qt_add_executable(facesentinel_app
     src/core/AppController.h
     src/core/SystemMonitor.cpp
     src/core/SystemMonitor.h
+    src/engine/CameraPreviewItem.cpp
+    src/engine/CameraPreviewItem.h
+    src/engine/CameraWorker.cpp
+    src/engine/CameraWorker.h
     src/engine/FaceEngine.cpp
     src/engine/FaceEngine.h
     src/server/WebServer.cpp

@@ -6,22 +6,44 @@ import FaceSentinel.UI
 Item {
     id: root
 
-    ColumnLayout {
+    readonly property color liveBoxColor: {
+        if (!AppController.faceDetected) {
+            return Theme.border
+        }
+        if (AppController.liveLivenessStatus === "PAPER_SPOOF" || AppController.liveLivenessStatus === "SCREEN_SPOOF") {
+            return Theme.danger
+        }
+        if (AppController.liveMatchedName.length > 0) {
+            return Theme.success
+        }
+        return Theme.warning
+    }
+
+    Connections {
+        target: AppController
+        function onFrameAvailable(frame) {
+            preview.setFrame(frame)
+        }
+        function onCameraStateChanged() {
+            if (!AppController.cameraActive) {
+                preview.clear()
+            }
+        }
+    }
+
+    RowLayout {
         anchors.fill: parent
         spacing: Theme.spaceMd
 
-        RowLayout {
+        Rectangle {
             Layout.fillWidth: true
-            spacing: Theme.spaceMd
-
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                Layout.preferredHeight: 420
-                radius: Theme.radiusLg
-                color: Theme.bgSurface
-                border.width: 1
-                border.color: Theme.border
+            Layout.fillHeight: true
+            Layout.minimumWidth: 520
+            Layout.preferredWidth: 720
+            radius: Theme.radiusLg
+            color: Theme.bgSurface
+            border.width: 1
+            border.color: Theme.border
 
                 ColumnLayout {
                     anchors.fill: parent
@@ -42,8 +64,15 @@ Item {
                             Layout.fillWidth: true
                         }
 
+                        Label {
+                            visible: AppController.cameraActive && AppController.latestInferenceMs > 0
+                            text: qsTr("推理: %1 ms").arg(Number(AppController.latestInferenceMs).toFixed(1))
+                            color: Theme.textSecondary
+                            font.pixelSize: 12
+                        }
+
                         StatusBadge {
-                            label: AppController.cameraActive ? qsTr("采集中 (1080P)") : qsTr("待机中")
+                            label: AppController.cameraActive ? AppController.cameraStatusText : qsTr("待机中")
                             tone: AppController.cameraActive ? Theme.success : Theme.warning
                         }
                     }
@@ -55,15 +84,68 @@ Item {
                         color: Theme.bgPrimary
                         border.width: 1
                         border.color: Theme.border
+                        clip: true
+
+                        CameraPreviewItem {
+                            id: preview
+                            anchors.fill: parent
+                        }
+
+                        Rectangle {
+                            visible: AppController.cameraActive && preview.hasFrame && AppController.faceDetected
+                            x: preview.paintedRect.x + AppController.faceNormX * preview.paintedRect.width
+                            y: preview.paintedRect.y + AppController.faceNormY * preview.paintedRect.height
+                            width: AppController.faceNormW * preview.paintedRect.width
+                            height: AppController.faceNormH * preview.paintedRect.height
+                            color: "transparent"
+                            border.width: 2
+                            border.color: root.liveBoxColor
+                            radius: 6
+
+                            Rectangle {
+                                anchors.left: parent.left
+                                anchors.bottom: parent.top
+                                anchors.bottomMargin: 6
+                                width: overlayLabel.implicitWidth + 16
+                                height: overlayLabel.implicitHeight + 8
+                                radius: 4
+                                color: root.liveBoxColor
+
+                                Label {
+                                    id: overlayLabel
+                                    anchors.centerIn: parent
+                                    text: {
+                                        if (AppController.liveLivenessStatus === "PAPER_SPOOF") {
+                                            return qsTr("假体拦截 · 纸质照片 (%1)").arg(Number(AppController.liveLivenessScore).toFixed(2))
+                                        }
+                                        if (AppController.liveLivenessStatus === "SCREEN_SPOOF") {
+                                            return qsTr("假体拦截 · 屏幕翻拍 (%1)").arg(Number(AppController.liveLivenessScore).toFixed(2))
+                                        }
+                                        if (AppController.liveMatchedName.length > 0) {
+                                            return qsTr("%1 · 活体 %2 · 相似 %3")
+                                                .arg(AppController.liveMatchedName)
+                                                .arg(Number(AppController.liveLivenessScore).toFixed(2))
+                                                .arg(Number(AppController.liveSimilarity).toFixed(2))
+                                        }
+                                        return qsTr("活体真人 %1 · 未建档")
+                                            .arg(Number(AppController.liveLivenessScore).toFixed(2))
+                                    }
+                                    color: "#ffffff"
+                                    font.pixelSize: 12
+                                    font.weight: Font.DemiBold
+                                }
+                            }
+                        }
 
                         ColumnLayout {
                             anchors.centerIn: parent
+                            visible: !preview.hasFrame
                             spacing: Theme.spaceSm
 
                             Label {
                                 Layout.alignment: Qt.AlignHCenter
                                 text: AppController.cameraActive
-                                    ? qsTr("IMX219 + RKISP1 实时识别流水线运行中")
+                                    ? AppController.cameraStatusText
                                     : qsTr("摄像头未开启 — 点击下方按钮启动采集与分析")
                                 color: Theme.textPrimary
                                 font.pixelSize: 15
@@ -95,12 +177,18 @@ Item {
                             onClicked: AppController.reloadModels()
                         }
 
+                        StatusBadge {
+                            visible: AppController.cameraActive
+                            label: AppController.liveLivenessText
+                            tone: root.liveBoxColor
+                        }
+
                         Item {
                             Layout.fillWidth: true
                         }
 
                         Label {
-                            text: qsTr("引擎: %1").arg(AppController.engineSummary)
+                            text: AppController.engineSummary
                             color: Theme.textSecondary
                             font.pixelSize: 12
                         }
@@ -109,7 +197,10 @@ Item {
             }
 
             ColumnLayout {
-                Layout.preferredWidth: 300
+                Layout.preferredWidth: 280
+                Layout.minimumWidth: 280
+                Layout.maximumWidth: 280
+                Layout.fillWidth: false
                 Layout.fillHeight: true
                 spacing: Theme.spaceMd
 
@@ -227,5 +318,4 @@ Item {
                 }
             }
         }
-    }
 }

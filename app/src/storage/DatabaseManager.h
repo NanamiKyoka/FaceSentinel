@@ -25,12 +25,16 @@ public:
 
     QVariantList fetchPersons(int limit = 100) const;
     QVariantList fetchRecentLogs(int limit = 50) const;
+    QVariantList fetchAllEmbeddings() const;
 
     bool addPerson(const QString &name,
                    const QString &employeeCode,
                    const QString &department,
                    const QString &role = QStringLiteral("member"),
                    QVariantMap *createdRecord = nullptr);
+    bool saveEmbedding(int personId,
+                       const QByteArray &vectorBlob,
+                       const QString &modelName = QStringLiteral("sface_2021dec"));
     bool deletePerson(int personId, bool *found = nullptr);
 
     bool recordAccessLog(int personId,

@@ -6,9 +6,17 @@ const wsStatus = document.getElementById("ws-status");
 const logsTbody = document.getElementById("logs-tbody");
 const personsTbody = document.getElementById("persons-tbody");
 
+const liveCameraImg = document.getElementById("live-camera-img");
+const cameraPlaceholder = document.getElementById("camera-placeholder");
+const toggleStreamBtn = document.getElementById("toggle-stream-btn");
+const snapBtn = document.getElementById("snap-btn");
+
 const dialog = document.getElementById("add-person-dialog");
 const addForm = document.getElementById("add-person-form");
 const dialogError = document.getElementById("dialog-error");
+const inputPhoto = document.getElementById("input-photo");
+
+let streaming = false;
 
 function createCell(text) {
   const td = document.createElement("td");
@@ -28,7 +36,14 @@ function createEmptyRow(colSpan, message) {
 async function fetchJson(url, options) {
   const response = await fetch(url, options);
   if (!response.ok) {
-    throw new Error(`HTTP ${response.status}`);
+    let msg = `HTTP ${response.status}`;
+    try {
+      const errObj = await response.json();
+      if (errObj.detail) msg = errObj.detail;
+    } catch {
+      // keep default HTTP status message
+    }
+    throw new Error(msg);
   }
   return response.json();
 }
@@ -144,6 +159,37 @@ async function connectWebSocket() {
   });
 }
 
+toggleStreamBtn.addEventListener("click", () => {
+  streaming = !streaming;
+  if (streaming) {
+    liveCameraImg.src = `/api/stream?t=${Date.now()}`;
+    liveCameraImg.hidden = false;
+    cameraPlaceholder.hidden = true;
+    toggleStreamBtn.textContent = "停止实时流";
+  } else {
+    liveCameraImg.removeAttribute("src");
+    liveCameraImg.hidden = true;
+    cameraPlaceholder.hidden = false;
+    toggleStreamBtn.textContent = "开启实时流";
+  }
+});
+
+snapBtn.addEventListener("click", () => {
+  streaming = false;
+  toggleStreamBtn.textContent = "开启实时流";
+  liveCameraImg.src = `/api/snapshot.jpg?t=${Date.now()}`;
+  liveCameraImg.hidden = false;
+  cameraPlaceholder.hidden = true;
+});
+
+liveCameraImg.addEventListener("error", () => {
+  streaming = false;
+  toggleStreamBtn.textContent = "开启实时流";
+  liveCameraImg.hidden = true;
+  cameraPlaceholder.hidden = false;
+  cameraPlaceholder.textContent = "板端摄像头未启动或暂无画面";
+});
+
 document.getElementById("refresh-btn").addEventListener("click", refreshAll);
 
 document.getElementById("open-enroll-btn").addEventListener("click", () => {
@@ -159,18 +205,26 @@ addForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   dialogError.hidden = true;
   const formData = new FormData(addForm);
-  const payload = {
-    name: String(formData.get("name") || "").trim(),
-    employee_code: String(formData.get("employee_code") || "").trim(),
-    department: String(formData.get("department") || "").trim(),
-  };
+  const photoFile = inputPhoto.files && inputPhoto.files[0];
 
   try {
-    await fetchJson("/api/persons", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
+    if (photoFile) {
+      await fetchJson("/api/persons/enroll_photo", {
+        method: "POST",
+        body: formData,
+      });
+    } else {
+      const payload = {
+        name: String(formData.get("name") || "").trim(),
+        employee_code: String(formData.get("employee_code") || "").trim(),
+        department: String(formData.get("department") || "").trim(),
+      };
+      await fetchJson("/api/persons", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+    }
     dialog.close();
     await refreshAll();
   } catch (err) {

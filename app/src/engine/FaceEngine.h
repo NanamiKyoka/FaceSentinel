@@ -1,7 +1,11 @@
 #pragma once
 
+#include <QByteArray>
 #include <QObject>
 #include <QString>
+
+#include <mutex>
+#include <vector>
 
 #include <opencv2/core.hpp>
 #include <opencv2/dnn.hpp>
@@ -26,6 +30,29 @@ public:
         float paperScore = 0.0f;
         float screenScore = 0.0f;
         bool isReal() const { return label == LivenessClass::RealFace; }
+        float bestConfidence() const;
+        QString statusCode() const;
+    };
+
+    struct StoredFace {
+        int personId = 0;
+        QString name;
+        QString employeeCode;
+        QString department;
+        cv::Mat feature;
+    };
+
+    struct AnalysisResult {
+        bool faceFound = false;
+        cv::Rect box;
+        float detScore = 0.0f;
+        cv::Mat faceRow;
+        LivenessResult liveness;
+        cv::Mat feature;
+        int matchedPersonId = 0;
+        QString matchedName;
+        float similarity = 0.0f;
+        double elapsedMs = 0.0;
     };
 
     explicit FaceEngine(QObject *parent = nullptr);
@@ -41,7 +68,16 @@ public:
     QString modelsDirectory() const;
     QString statusSummary() const;
 
+    void setDatabaseEmbeddings(std::vector<StoredFace> faces);
+    int loadedEmbeddingCount() const;
+
+    bool detectLargestFace(const cv::Mat &frameBgr, cv::Mat &faceRowOut, cv::Rect &boxOut, float &scoreOut);
     LivenessResult checkLiveness(const cv::Mat &frameBgr, const cv::Rect &faceBox);
+    bool extractFeature(const cv::Mat &frameBgr, const cv::Mat &faceRow, cv::Mat &featureOut);
+    AnalysisResult analyzeFrame(const cv::Mat &frameBgr, bool runRecognition = true, double matchThreshold = 0.363);
+
+    static QByteArray featureToBytes(const cv::Mat &feature);
+    static cv::Mat bytesToFeature(const QByteArray &blob);
 
 private:
     QString resolveModelsDirectory(const QString &overrideDir) const;
@@ -53,9 +89,14 @@ private:
     bool m_recognizerReady = false;
     bool m_livenessReady = false;
 
+    mutable std::mutex m_inferMutex;
+    mutable std::mutex m_dbMutex;
+
     cv::Ptr<cv::FaceDetectorYN> m_detector;
     cv::Ptr<cv::FaceRecognizerSF> m_recognizer;
     cv::dnn::Net m_livenessNetV2;
     cv::dnn::Net m_livenessNetV1;
     bool m_hasV1 = false;
+
+    std::vector<StoredFace> m_storedFaces;
 };

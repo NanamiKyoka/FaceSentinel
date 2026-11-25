@@ -8,7 +8,7 @@ ApplicationWindow {
 
     property int currentTabIndex: 0
 
-    width: 1180
+    width: 1280
     height: 720
     visible: true
     title: qsTr("FaceSentinel · 活体识别与人脸比对终端")

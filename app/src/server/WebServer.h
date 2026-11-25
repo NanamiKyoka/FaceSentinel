@@ -12,6 +12,7 @@ class QJsonObject;
 class QWebSocket;
 class QWebSocketServer;
 
+class CameraWorker;
 class DatabaseManager;
 class FaceEngine;
 class SystemMonitor;
@@ -28,6 +29,7 @@ public:
     WebServer(DatabaseManager *database,
               FaceEngine *engine,
               SystemMonitor *monitor,
+              CameraWorker *camera,
               QObject *controllerObject,
               QObject *parent = nullptr);
     ~WebServer() override;
@@ -56,6 +58,7 @@ private:
     DatabaseManager *m_database = nullptr;
     FaceEngine *m_engine = nullptr;
     SystemMonitor *m_monitor = nullptr;
+    CameraWorker *m_camera = nullptr;
     QObject *m_controllerObject = nullptr;
 
     std::unique_ptr<httplib::Server> m_http;

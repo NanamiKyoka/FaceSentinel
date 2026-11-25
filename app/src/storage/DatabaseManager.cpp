@@ -254,6 +254,35 @@ QVariantList DatabaseManager::fetchRecentLogs(int limit) const
     return items;
 }
 
+QVariantList DatabaseManager::fetchAllEmbeddings() const
+{
+    QVariantList items;
+    if (!m_isOpen) {
+        return items;
+    }
+
+    QSqlQuery query(QSqlDatabase::database(m_connectionName));
+    if (!query.exec(QStringLiteral(
+            "SELECT p.id, p.name, p.employee_code, p.department, e.vector_blob "
+            "FROM face_embeddings e "
+            "INNER JOIN persons p ON p.id = e.person_id "
+            "WHERE p.is_active = 1;"))) {
+        return items;
+    }
+
+    while (query.next()) {
+        QVariantMap row;
+        row[QStringLiteral("personId")] = query.value(0).toInt();
+        row[QStringLiteral("name")] = query.value(1).toString();
+        row[QStringLiteral("employeeCode")] = query.value(2).toString();
+        row[QStringLiteral("department")] = query.value(3).toString();
+        row[QStringLiteral("vectorBlob")] = query.value(4).toByteArray();
+        items.append(row);
+    }
+
+    return items;
+}
+
 bool DatabaseManager::addPerson(const QString &name,
                                 const QString &employeeCode,
                                 const QString &department,
@@ -300,6 +329,27 @@ bool DatabaseManager::addPerson(const QString &name,
         }
     }
 
+    return true;
+}
+
+bool DatabaseManager::saveEmbedding(int personId, const QByteArray &vectorBlob, const QString &modelName)
+{
+    if (!m_isOpen || personId <= 0 || vectorBlob.isEmpty()) {
+        return false;
+    }
+
+    QSqlQuery query(QSqlDatabase::database(m_connectionName));
+    query.prepare(QStringLiteral(
+        "INSERT INTO face_embeddings (person_id, vector_blob, model_name) "
+        "VALUES (:pid, :blob, :model);"));
+    query.bindValue(QStringLiteral(":pid"), personId);
+    query.bindValue(QStringLiteral(":blob"), vectorBlob);
+    query.bindValue(QStringLiteral(":model"), nonNullText(modelName, QStringLiteral("sface_2021dec")));
+
+    if (!query.exec()) {
+        m_lastError = query.lastError().text();
+        return false;
+    }
     return true;
 }
 

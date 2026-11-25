@@ -233,6 +233,32 @@ button {
   font-size: 1.05rem;
 }
 
+.camera-stage {
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  overflow: clip;
+  display: grid;
+  place-items: center;
+  aspect-ratio: 16 / 9;
+  max-block-size: 420px;
+  inline-size: 100%;
+}
+
+.camera-feed {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: contain;
+}
+
+.camera-placeholder {
+  margin: 0;
+  padding: 1rem;
+  color: var(--text-secondary);
+  font-size: 0.9rem;
+}
+
 .table-wrapper {
   overflow: auto;
   max-inline-size: 100%;
