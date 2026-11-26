@@ -61,13 +61,16 @@ int CameraWorker::inferenceFpsLimit() const
     return m_inferenceFpsLimit.load();
 }
 
-bool CameraWorker::latestFrameCopy(cv::Mat &outBgr) const
+bool CameraWorker::latestFrameCopy(cv::Mat &outBgr, cv::Mat *outRawBgr) const
 {
     std::lock_guard<std::mutex> lock(m_frameMutex);
     if (m_latestFrame.empty()) {
         return false;
     }
     outBgr = m_latestFrame.clone();
+    if (outRawBgr) {
+        *outRawBgr = m_latestRawFrame.empty() ? outBgr : m_latestRawFrame.clone();
+    }
     return true;
 }
 
@@ -158,9 +161,12 @@ bool CameraWorker::openCamera(cv::VideoCapture &cap, QString &sourceLabel)
     const int idx = ok ? camIndex : 0;
 
     if (cap.open(idx, cv::CAP_DSHOW) || cap.open(idx, cv::CAP_ANY)) {
+        cap.set(cv::CAP_PROP_FOURCC, cv::VideoWriter::fourcc('M', 'J', 'P', 'G'));
         cap.set(cv::CAP_PROP_FRAME_WIDTH, 1280);
         cap.set(cv::CAP_PROP_FRAME_HEIGHT, 720);
-        sourceLabel = QStringLiteral("Camera #%1").arg(idx);
+        const int actualW = static_cast<int>(cap.get(cv::CAP_PROP_FRAME_WIDTH));
+        const int actualH = static_cast<int>(cap.get(cv::CAP_PROP_FRAME_HEIGHT));
+        sourceLabel = QStringLiteral("Camera #%1 (%2x%3)").arg(idx).arg(actualW).arg(actualH);
         return true;
     }
 #endif
@@ -213,6 +219,11 @@ void CameraWorker::runLoop()
         {
             std::lock_guard<std::mutex> lock(m_frameMutex);
             m_latestFrame = activeFrame->clone();
+            if (activeFrame != &frame) {
+                m_latestRawFrame = frame.clone();
+            } else {
+                m_latestRawFrame.release();
+            }
         }
 
         cv::cvtColor(*activeFrame, rgb, cv::COLOR_BGR2RGB);
@@ -222,17 +233,23 @@ void CameraWorker::runLoop()
         const qint64 minIntervalMs = std::max<qint64>(30, 1000 / std::max(1, m_inferenceFpsLimit.load()));
         if (m_engine && inferTimer.elapsed() >= minIntervalMs) {
             inferTimer.restart();
-            const FaceEngine::AnalysisResult res = m_engine->analyzeFrame(*activeFrame, true);
+            const FaceEngine::AnalysisResult res = m_engine->analyzeFrame(*activeFrame, true, 0.363, frame);
             if (res.faceFound) {
                 const double fw = static_cast<double>(activeFrame->cols);
                 const double fh = static_cast<double>(activeFrame->rows);
+                const bool qualityOk = (res.quality == FaceEngine::FaceQuality::Ok);
                 emit analysisReady(
                     true,
+                    qualityOk,
+                    res.qualityHint,
                     res.box.x / fw,
                     res.box.y / fh,
                     res.box.width / fw,
                     res.box.height / fh,
                     res.liveness.statusCode(),
+                    res.liveness.paperScore,
+                    res.liveness.realScore,
+                    res.liveness.screenScore,
                     res.liveness.bestConfidence(),
                     res.matchedPersonId,
                     res.matchedName,
@@ -241,11 +258,16 @@ void CameraWorker::runLoop()
             } else {
                 emit analysisReady(
                     false,
+                    false,
+                    QString(),
                     0.0,
                     0.0,
                     0.0,
                     0.0,
                     QStringLiteral("NONE"),
+                    0.0,
+                    0.0,
+                    0.0,
                     0.0,
                     0,
                     QString(),

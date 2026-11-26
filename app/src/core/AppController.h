@@ -132,11 +132,16 @@ signals:
 
 private slots:
     void onCameraAnalysisReady(bool faceFound,
+                               bool qualityOk,
+                               const QString &qualityHint,
                                double normX,
                                double normY,
                                double normW,
                                double normH,
                                const QString &livenessStatus,
+                               double paperScore,
+                               double realScore,
+                               double screenScore,
                                double livenessScore,
                                int matchedPersonId,
                                const QString &matchedName,
@@ -146,6 +151,7 @@ private slots:
 private:
     void syncEngineEmbeddings();
     void setEnrollMessage(const QString &msg);
+    void resetLivenessTracker();
 
     SystemMonitor m_monitor;
     DatabaseManager m_database;
@@ -171,7 +177,18 @@ private:
     QString m_lastEnrollMessage;
 
     QElapsedTimer m_logCooldownTimer;
+    QElapsedTimer m_spoofCooldownTimer;
     QString m_lastLoggedKey;
+
+    bool m_hasLivenessEma = false;
+    double m_emaPaper = 0.0;
+    double m_emaReal = 0.0;
+    double m_emaScreen = 0.0;
+    double m_lastFaceCx = 0.0;
+    double m_lastFaceCy = 0.0;
+    int m_noFaceFrames = 0;
+    int m_spoofStreak = 0;
+    QString m_pendingSpoofType;
 
     QVariantList m_personsList;
     QVariantList m_recentLogs;

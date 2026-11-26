@@ -197,7 +197,16 @@ Item {
                         height: AppController.faceNormH * enrollPreview.paintedRect.height
                         color: "transparent"
                         border.width: 2
-                        border.color: AppController.liveLivenessStatus === "REAL" ? Theme.success : Theme.danger
+                        border.color: {
+                            if (AppController.liveLivenessStatus === "REAL") {
+                                return Theme.success
+                            }
+                            if (AppController.liveLivenessStatus === "PAPER_SPOOF"
+                                    || AppController.liveLivenessStatus === "SCREEN_SPOOF") {
+                                return Theme.danger
+                            }
+                            return Theme.warning
+                        }
                         radius: 6
                     }
 

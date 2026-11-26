@@ -4,6 +4,7 @@
 #include <QJsonObject>
 
 #include <algorithm>
+#include <cmath>
 #include <vector>
 
 AppController::AppController(QObject *parent)
@@ -21,7 +22,10 @@ AppController::AppController(QObject *parent)
             m_faceDetected = false;
             m_liveLivenessStatus = QStringLiteral("NONE");
             m_liveLivenessText = QStringLiteral("等待识别");
+            m_liveLivenessScore = 0.0;
             m_liveMatchedName.clear();
+            m_liveSimilarity = 0.0;
+            resetLivenessTracker();
             emit analysisUpdated();
         }
         emit cameraStateChanged();
@@ -309,18 +313,24 @@ bool AppController::enrollPersonWithFace(const QString &name,
     }
 
     cv::Mat frameBgr;
-    if (!m_camera.latestFrameCopy(frameBgr)) {
+    cv::Mat rawFrameBgr;
+    if (!m_camera.latestFrameCopy(frameBgr, &rawFrameBgr)) {
         setEnrollMessage(QStringLiteral("请先启动实时摄像头并等待画面就绪"));
         return false;
     }
 
-    const FaceEngine::AnalysisResult res = m_engine.analyzeFrame(frameBgr, false);
+    const FaceEngine::AnalysisResult res = m_engine.analyzeFrame(frameBgr, false, 0.363, rawFrameBgr);
     if (!res.faceFound) {
         setEnrollMessage(QStringLiteral("未检测到清晰人脸，请正对摄像头"));
         return false;
     }
 
-    if (m_engine.isLivenessReady() && !res.liveness.isReal()) {
+    if (res.quality != FaceEngine::FaceQuality::Ok) {
+        setEnrollMessage(res.qualityHint);
+        return false;
+    }
+
+    if (m_engine.isLivenessReady() && res.liveness.isSpoof()) {
         setEnrollMessage(QStringLiteral("检测到非活体假体攻击，已拒绝入库"));
         QVariantMap spoofLog;
         m_database.recordAccessLog(
@@ -336,6 +346,11 @@ bool AppController::enrollPersonWithFace(const QString &name,
         wsMsg[QStringLiteral("type")] = QStringLiteral("new_log");
         wsMsg[QStringLiteral("data")] = QJsonObject::fromVariantMap(spoofLog);
         m_webServer.broadcastJson(wsMsg);
+        return false;
+    }
+
+    if (m_engine.isLivenessReady() && !res.liveness.isReal()) {
+        setEnrollMessage(QStringLiteral("活体置信度不足，请保持正脸并稳定光线后重试"));
         return false;
     }
 
@@ -379,11 +394,16 @@ bool AppController::removePerson(int personId)
 }
 
 void AppController::onCameraAnalysisReady(bool faceFound,
+                                          bool qualityOk,
+                                          const QString &qualityHint,
                                           double normX,
                                           double normY,
                                           double normW,
                                           double normH,
                                           const QString &livenessStatus,
+                                          double paperScore,
+                                          double realScore,
+                                          double screenScore,
                                           double livenessScore,
                                           int matchedPersonId,
                                           const QString &matchedName,
@@ -395,23 +415,108 @@ void AppController::onCameraAnalysisReady(bool faceFound,
     m_faceNormY = normY;
     m_faceNormW = normW;
     m_faceNormH = normH;
-    m_liveLivenessStatus = livenessStatus;
-    m_liveLivenessScore = livenessScore;
-    m_liveMatchedName = matchedName;
-    m_liveSimilarity = similarity;
     m_latestInferenceMs = elapsedMs;
 
     if (!faceFound) {
+        if (++m_noFaceFrames >= 3) {
+            resetLivenessTracker();
+        }
+        m_liveLivenessStatus = QStringLiteral("NONE");
         m_liveLivenessText = QStringLiteral("未检测到人脸");
+        m_liveLivenessScore = 0.0;
+        m_liveMatchedName.clear();
+        m_liveSimilarity = 0.0;
         emit analysisUpdated();
         return;
     }
 
-    if (livenessStatus == QStringLiteral("PAPER_SPOOF")) {
+    m_noFaceFrames = 0;
+    const double cx = normX + normW * 0.5;
+    const double cy = normY + normH * 0.5;
+    if (m_hasLivenessEma
+        && (std::abs(cx - m_lastFaceCx) > std::max(0.25, normW * 0.75)
+            || std::abs(cy - m_lastFaceCy) > std::max(0.25, normH * 0.75))) {
+        resetLivenessTracker();
+    }
+    m_lastFaceCx = cx;
+    m_lastFaceCy = cy;
+
+    if (!qualityOk) {
+        m_liveLivenessStatus = QStringLiteral("QUALITY_WARN");
+        m_liveLivenessText = qualityHint.isEmpty() ? QStringLiteral("请调整站位正对镜头") : qualityHint;
+        m_liveLivenessScore = 0.0;
+        m_liveMatchedName.clear();
+        m_liveSimilarity = 0.0;
+        emit analysisUpdated();
+        return;
+    }
+
+    QString smoothedStatus = livenessStatus;
+    double smoothedScore = livenessScore;
+
+    if (livenessStatus != QStringLiteral("UNKNOWN")) {
+        constexpr double kAlpha = 0.40;
+        if (!m_hasLivenessEma) {
+            m_emaPaper = paperScore;
+            m_emaReal = realScore;
+            m_emaScreen = screenScore;
+            m_hasLivenessEma = true;
+        } else {
+            m_emaPaper = kAlpha * paperScore + (1.0 - kAlpha) * m_emaPaper;
+            m_emaReal = kAlpha * realScore + (1.0 - kAlpha) * m_emaReal;
+            m_emaScreen = kAlpha * screenScore + (1.0 - kAlpha) * m_emaScreen;
+        }
+
+        const double sum = m_emaPaper + m_emaReal + m_emaScreen;
+        const double sPaper = sum > 0.0 ? (m_emaPaper / sum) : paperScore;
+        const double sReal = sum > 0.0 ? (m_emaReal / sum) : realScore;
+        const double sScreen = sum > 0.0 ? (m_emaScreen / sum) : screenScore;
+        const double maxSpoof = std::max(sPaper, sScreen);
+
+        if (sReal >= 0.50 && sReal > maxSpoof) {
+            smoothedStatus = QStringLiteral("REAL");
+            smoothedScore = sReal;
+            m_spoofStreak = 0;
+            m_pendingSpoofType.clear();
+        } else if (maxSpoof >= 0.60 && sReal < 0.38) {
+            const QString cand = (sPaper >= sScreen)
+                ? QStringLiteral("PAPER_SPOOF")
+                : QStringLiteral("SCREEN_SPOOF");
+            if (cand == m_pendingSpoofType) {
+                ++m_spoofStreak;
+            } else {
+                m_pendingSpoofType = cand;
+                m_spoofStreak = 1;
+            }
+            if (m_spoofStreak >= 3) {
+                smoothedStatus = cand;
+                smoothedScore = maxSpoof;
+            } else {
+                smoothedStatus = QStringLiteral("UNCERTAIN");
+                smoothedScore = sReal;
+            }
+        } else {
+            smoothedStatus = QStringLiteral("UNCERTAIN");
+            smoothedScore = sReal;
+            m_spoofStreak = 0;
+            m_pendingSpoofType.clear();
+        }
+    }
+
+    m_liveLivenessStatus = smoothedStatus;
+    m_liveLivenessScore = smoothedScore;
+
+    const bool isReal = (smoothedStatus == QStringLiteral("REAL"));
+    m_liveMatchedName = isReal ? matchedName : QString();
+    m_liveSimilarity = isReal ? similarity : 0.0;
+
+    if (smoothedStatus == QStringLiteral("PAPER_SPOOF")) {
         m_liveLivenessText = QStringLiteral("假体拦截: 纸质照片");
-    } else if (livenessStatus == QStringLiteral("SCREEN_SPOOF")) {
+    } else if (smoothedStatus == QStringLiteral("SCREEN_SPOOF")) {
         m_liveLivenessText = QStringLiteral("假体拦截: 屏幕翻拍");
-    } else if (livenessStatus == QStringLiteral("REAL")) {
+    } else if (smoothedStatus == QStringLiteral("UNCERTAIN")) {
+        m_liveLivenessText = QStringLiteral("活体核验中...");
+    } else if (isReal) {
         m_liveLivenessText = matchedPersonId > 0
             ? QStringLiteral("%1 · 真人验证通过").arg(matchedName)
             : QStringLiteral("活体真人 · 未入库人员");
@@ -421,25 +526,45 @@ void AppController::onCameraAnalysisReady(bool faceFound,
 
     emit analysisUpdated();
 
-    const QString logKey = (livenessStatus == QStringLiteral("REAL"))
-        ? (matchedPersonId > 0 ? QStringLiteral("person:%1").arg(matchedPersonId) : QStringLiteral("unknown_real"))
-        : QStringLiteral("spoof:%1").arg(livenessStatus);
+    const bool isConfirmedSpoof =
+        (smoothedStatus == QStringLiteral("PAPER_SPOOF") || smoothedStatus == QStringLiteral("SCREEN_SPOOF"))
+        && m_spoofStreak >= 3;
+    if (!isReal && !isConfirmedSpoof) {
+        return;
+    }
 
-    if (m_logCooldownTimer.elapsed() >= 3000 || m_lastLoggedKey != logKey) {
+    const QString logKey = isReal
+        ? (matchedPersonId > 0 ? QStringLiteral("person:%1").arg(matchedPersonId) : QStringLiteral("unknown_real"))
+        : QStringLiteral("spoof:%1").arg(smoothedStatus);
+
+    bool shouldLog = false;
+    if (isConfirmedSpoof) {
+        shouldLog = !m_spoofCooldownTimer.isValid() || m_spoofCooldownTimer.elapsed() >= 4000;
+    } else if (matchedPersonId > 0) {
+        shouldLog = (m_lastLoggedKey != logKey) || (m_logCooldownTimer.elapsed() >= 3000);
+    } else {
+        shouldLog = m_logCooldownTimer.elapsed() >= 5000;
+    }
+
+    if (shouldLog) {
         m_logCooldownTimer.restart();
+        if (isConfirmedSpoof) {
+            m_spoofCooldownTimer.restart();
+        }
         m_lastLoggedKey = logKey;
 
-        const QString displayName = matchedPersonId > 0
+        const int loggedPersonId = isReal ? matchedPersonId : 0;
+        const QString displayName = (isReal && matchedPersonId > 0)
             ? matchedName
-            : (livenessStatus == QStringLiteral("REAL") ? QStringLiteral("未入库访客") : QStringLiteral("假体拦截"));
+            : (isReal ? QStringLiteral("未入库访客") : QStringLiteral("假体拦截"));
 
         QVariantMap createdLog;
         if (m_database.recordAccessLog(
-                matchedPersonId,
+                loggedPersonId,
                 displayName,
-                livenessStatus,
-                livenessScore,
-                similarity,
+                smoothedStatus,
+                smoothedScore,
+                isReal ? similarity : 0.0,
                 QString(),
                 &createdLog)) {
             m_recentLogs = m_database.fetchRecentLogs(50);
@@ -451,6 +576,19 @@ void AppController::onCameraAnalysisReady(bool faceFound,
             m_webServer.broadcastJson(wsMsg);
         }
     }
+}
+
+void AppController::resetLivenessTracker()
+{
+    m_hasLivenessEma = false;
+    m_emaPaper = 0.0;
+    m_emaReal = 0.0;
+    m_emaScreen = 0.0;
+    m_lastFaceCx = 0.0;
+    m_lastFaceCy = 0.0;
+    m_noFaceFrames = 0;
+    m_spoofStreak = 0;
+    m_pendingSpoofType.clear();
 }
 
 void AppController::syncEngineEmbeddings()

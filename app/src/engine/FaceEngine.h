@@ -20,9 +20,20 @@ public:
         PaperSpoof = 0,
         RealFace = 1,
         ScreenSpoof = 2,
+        Uncertain = 3,
         Unknown = -1
     };
     Q_ENUM(LivenessClass)
+
+    enum class FaceQuality {
+        Ok = 0,
+        TooSmall,
+        TooClose,
+        OutOfBounds,
+        PoseSkewed,
+        Blurry
+    };
+    Q_ENUM(FaceQuality)
 
     struct LivenessResult {
         LivenessClass label = LivenessClass::Unknown;
@@ -30,6 +41,10 @@ public:
         float paperScore = 0.0f;
         float screenScore = 0.0f;
         bool isReal() const { return label == LivenessClass::RealFace; }
+        bool isSpoof() const
+        {
+            return label == LivenessClass::PaperSpoof || label == LivenessClass::ScreenSpoof;
+        }
         float bestConfidence() const;
         QString statusCode() const;
     };
@@ -47,6 +62,8 @@ public:
         cv::Rect box;
         float detScore = 0.0f;
         cv::Mat faceRow;
+        FaceQuality quality = FaceQuality::Ok;
+        QString qualityHint;
         LivenessResult liveness;
         cv::Mat feature;
         int matchedPersonId = 0;
@@ -72,9 +89,16 @@ public:
     int loadedEmbeddingCount() const;
 
     bool detectLargestFace(const cv::Mat &frameBgr, cv::Mat &faceRowOut, cv::Rect &boxOut, float &scoreOut);
+    FaceQuality evaluateFaceQuality(const cv::Mat &frameBgr,
+                                    const cv::Mat &faceRow,
+                                    const cv::Rect &box,
+                                    QString *hintOut = nullptr) const;
     LivenessResult checkLiveness(const cv::Mat &frameBgr, const cv::Rect &faceBox);
     bool extractFeature(const cv::Mat &frameBgr, const cv::Mat &faceRow, cv::Mat &featureOut);
-    AnalysisResult analyzeFrame(const cv::Mat &frameBgr, bool runRecognition = true, double matchThreshold = 0.363);
+    AnalysisResult analyzeFrame(const cv::Mat &frameBgr,
+                                bool runRecognition = true,
+                                double matchThreshold = 0.363,
+                                const cv::Mat &livenessFrameBgr = cv::Mat());
 
     static QByteArray featureToBytes(const cv::Mat &feature);
     static cv::Mat bytesToFeature(const QByteArray &blob);

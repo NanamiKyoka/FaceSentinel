@@ -13,10 +13,13 @@ Item {
         if (AppController.liveLivenessStatus === "PAPER_SPOOF" || AppController.liveLivenessStatus === "SCREEN_SPOOF") {
             return Theme.danger
         }
+        if (AppController.liveLivenessStatus === "QUALITY_WARN" || AppController.liveLivenessStatus === "UNCERTAIN") {
+            return Theme.warning
+        }
         if (AppController.liveMatchedName.length > 0) {
             return Theme.success
         }
-        return Theme.warning
+        return Theme.accent
     }
 
     Connections {
@@ -92,6 +95,20 @@ Item {
                         }
 
                         Rectangle {
+                            visible: AppController.cameraActive && preview.hasFrame
+                            readonly property real guideH: preview.paintedRect.height * 0.36
+                            readonly property real guideW: guideH * 0.78
+                            x: preview.paintedRect.x + (preview.paintedRect.width - guideW) * 0.5
+                            y: preview.paintedRect.y + (preview.paintedRect.height - guideH) * 0.45
+                            width: guideW
+                            height: guideH
+                            color: "transparent"
+                            border.width: 1
+                            border.color: "#4d38bdf8"
+                            radius: 12
+                        }
+
+                        Rectangle {
                             visible: AppController.cameraActive && preview.hasFrame && AppController.faceDetected
                             x: preview.paintedRect.x + AppController.faceNormX * preview.paintedRect.width
                             y: preview.paintedRect.y + AppController.faceNormY * preview.paintedRect.height
@@ -120,6 +137,12 @@ Item {
                                         }
                                         if (AppController.liveLivenessStatus === "SCREEN_SPOOF") {
                                             return qsTr("假体拦截 · 屏幕翻拍 (%1)").arg(Number(AppController.liveLivenessScore).toFixed(2))
+                                        }
+                                        if (AppController.liveLivenessStatus === "QUALITY_WARN") {
+                                            return AppController.liveLivenessText
+                                        }
+                                        if (AppController.liveLivenessStatus === "UNCERTAIN") {
+                                            return qsTr("活体核验中 (%1)").arg(Number(AppController.liveLivenessScore).toFixed(2))
                                         }
                                         if (AppController.liveMatchedName.length > 0) {
                                             return qsTr("%1 · 活体 %2 · 相似 %3")

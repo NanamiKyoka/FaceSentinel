@@ -15,6 +15,7 @@ float FaceEngine::LivenessResult::bestConfidence() const
 {
     switch (label) {
     case LivenessClass::RealFace:
+    case LivenessClass::Uncertain:
         return realScore;
     case LivenessClass::PaperSpoof:
         return paperScore;
@@ -35,6 +36,8 @@ QString FaceEngine::LivenessResult::statusCode() const
         return QStringLiteral("PAPER_SPOOF");
     case LivenessClass::ScreenSpoof:
         return QStringLiteral("SCREEN_SPOOF");
+    case LivenessClass::Uncertain:
+        return QStringLiteral("UNCERTAIN");
     case LivenessClass::Unknown:
     default:
         return QStringLiteral("UNKNOWN");
@@ -232,6 +235,83 @@ bool FaceEngine::detectLargestFace(const cv::Mat &frameBgr, cv::Mat &faceRowOut,
     return w >= 20 && h >= 20;
 }
 
+FaceEngine::FaceQuality FaceEngine::evaluateFaceQuality(const cv::Mat &frameBgr,
+                                                        const cv::Mat &faceRow,
+                                                        const cv::Rect &box,
+                                                        QString *hintOut) const
+{
+    auto setHint = [hintOut](const QString &text) {
+        if (hintOut) {
+            *hintOut = text;
+        }
+    };
+
+    if (frameBgr.empty() || box.width <= 0 || box.height <= 0) {
+        setHint(QStringLiteral("未检测到有效人脸"));
+        return FaceQuality::TooSmall;
+    }
+
+    constexpr int kBorderMargin = 6;
+    if (box.x < kBorderMargin || box.y < kBorderMargin
+        || (box.x + box.width) > (frameBgr.cols - kBorderMargin)
+        || (box.y + box.height) > (frameBgr.rows - kBorderMargin)) {
+        setHint(QStringLiteral("请将完整人脸置于取景框内"));
+        return FaceQuality::OutOfBounds;
+    }
+
+    const float hRatio = static_cast<float>(box.height) / static_cast<float>(std::max(1, frameBgr.rows));
+    const float wRatio = static_cast<float>(box.width) / static_cast<float>(std::max(1, frameBgr.cols));
+    if (box.height < 64 || hRatio < 0.11f) {
+        setHint(QStringLiteral("请适当靠近镜头"));
+        return FaceQuality::TooSmall;
+    }
+    if (hRatio > 0.56f || wRatio > 0.48f) {
+        setHint(QStringLiteral("请适当退后一点"));
+        return FaceQuality::TooClose;
+    }
+
+    if (!faceRow.empty() && faceRow.cols >= 14) {
+        const float ex1 = faceRow.at<float>(0, 4);
+        const float ey1 = faceRow.at<float>(0, 5);
+        const float ex2 = faceRow.at<float>(0, 6);
+        const float ey2 = faceRow.at<float>(0, 7);
+        const float nx = faceRow.at<float>(0, 8);
+
+        const double eyeDx = static_cast<double>(ex2 - ex1);
+        const double eyeDy = static_cast<double>(ey2 - ey1);
+        if (std::hypot(eyeDx, eyeDy) > 5.0) {
+            const double rollDeg = std::abs(std::atan2(eyeDy, eyeDx)) * (180.0 / 3.14159265358979323846);
+            if (rollDeg > 25.0) {
+                setHint(QStringLiteral("请保持头部端正"));
+                return FaceQuality::PoseSkewed;
+            }
+        }
+
+        const double noseRelX = (static_cast<double>(nx) - box.x) / static_cast<double>(std::max(1, box.width));
+        if (noseRelX < 0.26 || noseRelX > 0.74) {
+            setHint(QStringLiteral("请正对摄像头"));
+            return FaceQuality::PoseSkewed;
+        }
+    }
+
+    cv::Mat grayCrop;
+    cv::Mat smallGray;
+    cv::Mat lap;
+    cv::resize(frameBgr(box), smallGray, cv::Size(64, 64), 0, 0, cv::INTER_AREA);
+    cv::cvtColor(smallGray, grayCrop, cv::COLOR_BGR2GRAY);
+    cv::Laplacian(grayCrop, lap, CV_32F);
+    cv::Scalar mean;
+    cv::Scalar stddev;
+    cv::meanStdDev(lap, mean, stddev);
+    if ((stddev[0] * stddev[0]) < 20.0) {
+        setHint(QStringLiteral("画面较模糊，请保持静止"));
+        return FaceQuality::Blurry;
+    }
+
+    setHint(QString());
+    return FaceQuality::Ok;
+}
+
 FaceEngine::LivenessResult FaceEngine::checkLiveness(const cv::Mat &frameBgr, const cv::Rect &faceBox)
 {
     LivenessResult result;
@@ -246,8 +326,10 @@ FaceEngine::LivenessResult FaceEngine::checkLiveness(const cv::Mat &frameBgr, co
             return false;
         }
         cv::Mat crop = frameBgr(roi);
+        cv::Mat denoised;
+        cv::GaussianBlur(crop, denoised, cv::Size(3, 3), 0.8);
         cv::Mat resized;
-        cv::resize(crop, resized, cv::Size(80, 80));
+        cv::resize(denoised, resized, cv::Size(80, 80));
 
         cv::Mat blob = cv::dnn::blobFromImage(resized, 1.0, cv::Size(80, 80), cv::Scalar(), false, false, CV_32F);
         net.setInput(blob);
@@ -275,9 +357,17 @@ FaceEngine::LivenessResult FaceEngine::checkLiveness(const cv::Mat &frameBgr, co
 
     cv::Vec3f fused = probsV2;
     if (m_hasV1) {
-        cv::Vec3f probsV1(0.0f, 0.0f, 0.0f);
-        if (inferBranch(m_livenessNetV1, 4.0f, probsV1)) {
-            fused = (probsV2 + probsV1) * 0.5f;
+        const float actualScaleV1 = std::min({
+            static_cast<float>(frameBgr.rows - 1) / static_cast<float>(std::max(1, faceBox.height)),
+            static_cast<float>(frameBgr.cols - 1) / static_cast<float>(std::max(1, faceBox.width)),
+            4.0f
+        });
+        const float w1 = std::clamp((actualScaleV1 - 2.4f) / 1.0f, 0.0f, 0.5f);
+        if (w1 > 0.0f) {
+            cv::Vec3f probsV1(0.0f, 0.0f, 0.0f);
+            if (inferBranch(m_livenessNetV1, 4.0f, probsV1)) {
+                fused = probsV2 * (1.0f - w1) + probsV1 * w1;
+            }
         }
     }
 
@@ -285,12 +375,18 @@ FaceEngine::LivenessResult FaceEngine::checkLiveness(const cv::Mat &frameBgr, co
     result.realScore = fused[1];
     result.screenScore = fused[2];
 
-    if (result.realScore >= result.paperScore && result.realScore >= result.screenScore) {
+    constexpr float kRealThreshold = 0.52f;
+    constexpr float kSpoofThreshold = 0.62f;
+    const float maxSpoof = std::max(result.paperScore, result.screenScore);
+
+    if (result.realScore >= kRealThreshold && result.realScore > maxSpoof) {
         result.label = LivenessClass::RealFace;
-    } else if (result.paperScore >= result.screenScore) {
-        result.label = LivenessClass::PaperSpoof;
+    } else if (maxSpoof >= kSpoofThreshold && result.realScore < 0.35f) {
+        result.label = (result.paperScore >= result.screenScore)
+            ? LivenessClass::PaperSpoof
+            : LivenessClass::ScreenSpoof;
     } else {
-        result.label = LivenessClass::ScreenSpoof;
+        result.label = LivenessClass::Uncertain;
     }
     return result;
 }
@@ -324,7 +420,8 @@ bool FaceEngine::extractFeature(const cv::Mat &frameBgr, const cv::Mat &faceRow,
 
 FaceEngine::AnalysisResult FaceEngine::analyzeFrame(const cv::Mat &frameBgr,
                                                     bool runRecognition,
-                                                    double matchThreshold)
+                                                    double matchThreshold,
+                                                    const cv::Mat &livenessFrameBgr)
 {
     QElapsedTimer timer;
     timer.start();
@@ -336,7 +433,16 @@ FaceEngine::AnalysisResult FaceEngine::analyzeFrame(const cv::Mat &frameBgr,
     }
 
     res.faceFound = true;
-    res.liveness = checkLiveness(frameBgr, res.box);
+    res.quality = evaluateFaceQuality(frameBgr, res.faceRow, res.box, &res.qualityHint);
+    if (res.quality != FaceQuality::Ok) {
+        res.elapsedMs = static_cast<double>(timer.nsecsElapsed()) / 1e6;
+        return res;
+    }
+
+    const cv::Mat &livenessSource = (!livenessFrameBgr.empty() && livenessFrameBgr.size() == frameBgr.size())
+        ? livenessFrameBgr
+        : frameBgr;
+    res.liveness = checkLiveness(livenessSource, res.box);
 
     if (runRecognition && (res.liveness.isReal() || !m_livenessReady)) {
         if (extractFeature(frameBgr, res.faceRow, res.feature)) {

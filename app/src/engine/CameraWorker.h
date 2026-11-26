@@ -29,7 +29,7 @@ public:
     void setInferenceFpsLimit(int fps);
     int inferenceFpsLimit() const;
 
-    bool latestFrameCopy(cv::Mat &outBgr) const;
+    bool latestFrameCopy(cv::Mat &outBgr, cv::Mat *outRawBgr = nullptr) const;
     bool encodeLatestJpeg(QByteArray &outJpeg, int quality = 80) const;
 
 signals:
@@ -37,11 +37,16 @@ signals:
     void statusChanged(const QString &statusText);
     void frameReady(const QImage &frame);
     void analysisReady(bool faceFound,
+                       bool qualityOk,
+                       const QString &qualityHint,
                        double normX,
                        double normY,
                        double normW,
                        double normH,
                        const QString &livenessStatus,
+                       double paperScore,
+                       double realScore,
+                       double screenScore,
                        double livenessScore,
                        int matchedPersonId,
                        const QString &matchedName,
@@ -60,6 +65,7 @@ private:
 
     mutable std::mutex m_frameMutex;
     cv::Mat m_latestFrame;
+    cv::Mat m_latestRawFrame;
     cv::Mat m_ispLut;
     int m_lutCounter = 0;
 };
