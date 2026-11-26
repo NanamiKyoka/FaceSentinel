@@ -311,7 +311,7 @@ void WebServer::setupRoutes()
             return;
         }
         QByteArray jpeg;
-        if (!m_camera->encodeLatestJpeg(jpeg, 82)) {
+        if (!m_camera->encodeLatestJpeg(jpeg, 88)) {
             res.status = 503;
             res.set_content("{\"detail\":\"Camera frame unavailable\"}", "application/json; charset=utf-8");
             return;
@@ -331,7 +331,7 @@ void WebServer::setupRoutes()
             [this](size_t, httplib::DataSink &sink) {
                 while (!m_stopping.load() && m_camera && m_camera->isRunning()) {
                     QByteArray jpeg;
-                    if (m_camera->encodeLatestJpeg(jpeg, 75)) {
+                    if (m_camera->encodeLatestJpeg(jpeg, 85)) {
                         const std::string header =
                             "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
                             + std::to_string(jpeg.size()) + "\r\n\r\n";

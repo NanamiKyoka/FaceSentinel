@@ -41,9 +41,13 @@ media-ctl -d "${MEDIA_DEV}" -V "\"rkisp1_resizer_mainpath\":1 [fmt:YUYV8_2X8/${O
 
 v4l2-ctl -d "${VIDEO_DEV}" --set-fmt-video="width=${OUT_W},height=${OUT_H},pixelformat=YUYV"
 
+IMX219_EXPOSURE="${IMX219_EXPOSURE:-1750}"
+IMX219_ANALOGUE_GAIN="${IMX219_ANALOGUE_GAIN:-180}"
+IMX219_DIGITAL_GAIN="${IMX219_DIGITAL_GAIN:-384}"
+
 SENSOR_SUBDEV=$(media-ctl -d "${MEDIA_DEV}" -e "imx219 1-0010" 2>/dev/null || true)
 if [[ -n "${SENSOR_SUBDEV}" && -e "${SENSOR_SUBDEV}" ]]; then
-    v4l2-ctl -d "${SENSOR_SUBDEV}" -c exposure=1750,analogue_gain=220,digital_gain=1200 || true
+    v4l2-ctl -d "${SENSOR_SUBDEV}" -c "exposure=${IMX219_EXPOSURE},analogue_gain=${IMX219_ANALOGUE_GAIN},digital_gain=${IMX219_DIGITAL_GAIN}" || true
 fi
 
 echo "[FaceSentinel] 相机流水线配置完成: ${VIDEO_DEV} -> ${OUT_W}x${OUT_H} YUYV"
