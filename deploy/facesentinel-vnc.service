@@ -6,6 +6,7 @@ Requires=facesentinel-xvfb.service
 [Service]
 Type=simple
 ExecStart=/usr/bin/x11vnc -display :98 -no6 -listen 0.0.0.0 -allow 192.168.31. -rfbauth /etc/facesentinel-vnc.pass -forever -shared -rfbport 5901 -noxdamage -quiet -desktop FaceSentinel
+SuccessExitStatus=1 2 SIGTERM
 Restart=always
 RestartSec=2
 

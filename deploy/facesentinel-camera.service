@@ -1,7 +1,6 @@
 [Unit]
 Description=FaceSentinel RKISP1 + IMX219 Camera Pipeline Setup
-After=systemd-modules-load.service dev-media0.device
-Wants=dev-media0.device
+After=systemd-modules-load.service
 
 [Service]
 Type=oneshot
