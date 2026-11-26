@@ -131,28 +131,31 @@ bool CameraWorker::openCamera(cv::VideoCapture &cap, QString &sourceLabel)
 
 #ifdef Q_OS_LINUX
     const QString videoDev = qEnvironmentVariable("FACESENTINEL_VIDEO_DEV", QStringLiteral("/dev/video0"));
-    const QString pipe720 = QStringLiteral(
-        "v4l2src device=%1 ! video/x-raw,format=YUY2,width=1280,height=720 ! "
-        "videoconvert ! video/x-raw,format=BGR ! appsink drop=1 sync=false")
-        .arg(videoDev);
-    if (cap.open(pipe720.toStdString(), cv::CAP_GSTREAMER)) {
-        sourceLabel = QStringLiteral("%1 (720P GStreamer)").arg(videoDev);
-        return true;
-    }
-
-    const QString pipe1080 = QStringLiteral(
-        "v4l2src device=%1 ! video/x-raw,format=YUY2,width=1920,height=1080 ! "
-        "videoconvert ! video/x-raw,format=BGR ! appsink drop=1 sync=false")
-        .arg(videoDev);
-    if (cap.open(pipe1080.toStdString(), cv::CAP_GSTREAMER)) {
-        sourceLabel = QStringLiteral("%1 (1080P GStreamer)").arg(videoDev);
-        return true;
+    const QStringList pipes = {
+        QStringLiteral("v4l2src device=%1 ! video/x-raw,format=YUY2,width=1280,height=960 ! "
+                       "videoconvert ! video/x-raw,format=BGR ! appsink drop=1 sync=false").arg(videoDev),
+        QStringLiteral("v4l2src device=%1 ! video/x-raw,format=YUY2 ! "
+                       "videoconvert ! video/x-raw,format=BGR ! appsink drop=1 sync=false").arg(videoDev),
+        QStringLiteral("v4l2src device=%1 ! video/x-raw,format=YUY2,width=1280,height=720 ! "
+                       "videoconvert ! video/x-raw,format=BGR ! appsink drop=1 sync=false").arg(videoDev),
+        QStringLiteral("v4l2src device=%1 ! video/x-raw,format=YUY2,width=1920,height=1080 ! "
+                       "videoconvert ! video/x-raw,format=BGR ! appsink drop=1 sync=false").arg(videoDev),
+    };
+    for (const QString &pipe : pipes) {
+        if (cap.open(pipe.toStdString(), cv::CAP_GSTREAMER)) {
+            const int actualW = static_cast<int>(cap.get(cv::CAP_PROP_FRAME_WIDTH));
+            const int actualH = static_cast<int>(cap.get(cv::CAP_PROP_FRAME_HEIGHT));
+            sourceLabel = (actualW > 0 && actualH > 0)
+                ? QStringLiteral("%1 (%2x%3 GStreamer)").arg(videoDev).arg(actualW).arg(actualH)
+                : QStringLiteral("%1 (GStreamer)").arg(videoDev);
+            return true;
+        }
     }
 
     if (cap.open(videoDev.toStdString(), cv::CAP_V4L2)) {
-        cap.set(cv::CAP_PROP_FRAME_WIDTH, 1280);
-        cap.set(cv::CAP_PROP_FRAME_HEIGHT, 720);
-        sourceLabel = QStringLiteral("%1 (V4L2)").arg(videoDev);
+        const int actualW = static_cast<int>(cap.get(cv::CAP_PROP_FRAME_WIDTH));
+        const int actualH = static_cast<int>(cap.get(cv::CAP_PROP_FRAME_HEIGHT));
+        sourceLabel = QStringLiteral("%1 (%2x%3 V4L2)").arg(videoDev).arg(actualW).arg(actualH);
         return true;
     }
 #else

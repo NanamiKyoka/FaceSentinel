@@ -251,7 +251,7 @@ FaceEngine::FaceQuality FaceEngine::evaluateFaceQuality(const cv::Mat &frameBgr,
         return FaceQuality::TooSmall;
     }
 
-    constexpr int kBorderMargin = 6;
+    constexpr int kBorderMargin = 2;
     if (box.x < kBorderMargin || box.y < kBorderMargin
         || (box.x + box.width) > (frameBgr.cols - kBorderMargin)
         || (box.y + box.height) > (frameBgr.rows - kBorderMargin)) {
@@ -261,11 +261,11 @@ FaceEngine::FaceQuality FaceEngine::evaluateFaceQuality(const cv::Mat &frameBgr,
 
     const float hRatio = static_cast<float>(box.height) / static_cast<float>(std::max(1, frameBgr.rows));
     const float wRatio = static_cast<float>(box.width) / static_cast<float>(std::max(1, frameBgr.cols));
-    if (box.height < 64 || hRatio < 0.11f) {
+    if (box.height < 64 || hRatio < 0.09f) {
         setHint(QStringLiteral("请适当靠近镜头"));
         return FaceQuality::TooSmall;
     }
-    if (hRatio > 0.56f || wRatio > 0.48f) {
+    if (hRatio > 0.72f || wRatio > 0.65f) {
         setHint(QStringLiteral("请适当退后一点"));
         return FaceQuality::TooClose;
     }

@@ -2,13 +2,28 @@
 set -euo pipefail
 
 OUT_W="${1:-1280}"
-OUT_H="${2:-720}"
-SENSOR_W="1920"
-SENSOR_H="1080"
+OUT_H="${2:-960}"
+SENSOR_W="${SENSOR_W:-1640}"
+SENSOR_H="${SENSOR_H:-1232}"
 
-if [[ "${OUT_W}" == "640" && "${OUT_H}" == "480" ]]; then
+if [[ "${OUT_W}" == "1920" && "${OUT_H}" == "1080" ]]; then
+    SENSOR_W="1920"
+    SENSOR_H="1080"
+elif [[ "${OUT_W}" == "640" && "${OUT_H}" == "480" && -z "${FORCE_FULL_FOV:-}" ]]; then
     SENSOR_W="640"
     SENSOR_H="480"
+fi
+
+CROP_X=0
+CROP_Y=0
+CROP_W="${SENSOR_W}"
+CROP_H="${SENSOR_H}"
+if (( OUT_W * SENSOR_H > OUT_H * SENSOR_W )); then
+    CROP_H=$(( (SENSOR_W * OUT_H / OUT_W) & ~1 ))
+    CROP_Y=$(( ((SENSOR_H - CROP_H) / 2) & ~1 ))
+elif (( OUT_W * SENSOR_H < OUT_H * SENSOR_W )); then
+    CROP_W=$(( (SENSOR_H * OUT_W / OUT_H) & ~1 ))
+    CROP_X=$(( ((SENSOR_W - CROP_W) / 2) & ~1 ))
 fi
 
 MEDIA_DEV="${MEDIA_DEV:-/dev/media0}"
@@ -36,7 +51,7 @@ media-ctl -d "${MEDIA_DEV}" -V "\"rkisp1_csi\":0 [fmt:SRGGB10_1X10/${SENSOR_W}x$
 media-ctl -d "${MEDIA_DEV}" -V "\"rkisp1_csi\":1 [fmt:SRGGB10_1X10/${SENSOR_W}x${SENSOR_H}]"
 media-ctl -d "${MEDIA_DEV}" -V "\"rkisp1_isp\":0 [fmt:SRGGB10_1X10/${SENSOR_W}x${SENSOR_H} crop:(0,0)/${SENSOR_W}x${SENSOR_H}]"
 media-ctl -d "${MEDIA_DEV}" -V "\"rkisp1_isp\":2 [fmt:YUYV8_2X8/${SENSOR_W}x${SENSOR_H} crop:(0,0)/${SENSOR_W}x${SENSOR_H}]"
-media-ctl -d "${MEDIA_DEV}" -V "\"rkisp1_resizer_mainpath\":0 [fmt:YUYV8_2X8/${SENSOR_W}x${SENSOR_H} crop:(0,0)/${SENSOR_W}x${SENSOR_H}]"
+media-ctl -d "${MEDIA_DEV}" -V "\"rkisp1_resizer_mainpath\":0 [fmt:YUYV8_2X8/${SENSOR_W}x${SENSOR_H} crop:(${CROP_X},${CROP_Y})/${CROP_W}x${CROP_H}]"
 media-ctl -d "${MEDIA_DEV}" -V "\"rkisp1_resizer_mainpath\":1 [fmt:YUYV8_2X8/${OUT_W}x${OUT_H}]"
 
 v4l2-ctl -d "${VIDEO_DEV}" --set-fmt-video="width=${OUT_W},height=${OUT_H},pixelformat=YUYV"

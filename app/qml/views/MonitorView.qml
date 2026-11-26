@@ -96,10 +96,10 @@ Item {
 
                         Rectangle {
                             visible: AppController.cameraActive && preview.hasFrame
-                            readonly property real guideH: preview.paintedRect.height * 0.36
+                            readonly property real guideH: preview.paintedRect.height * 0.50
                             readonly property real guideW: guideH * 0.78
                             x: preview.paintedRect.x + (preview.paintedRect.width - guideW) * 0.5
-                            y: preview.paintedRect.y + (preview.paintedRect.height - guideH) * 0.45
+                            y: preview.paintedRect.y + (preview.paintedRect.height - guideH) * 0.44
                             width: guideW
                             height: guideH
                             color: "transparent"
