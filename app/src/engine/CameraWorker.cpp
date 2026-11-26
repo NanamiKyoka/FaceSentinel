@@ -2,7 +2,9 @@
 
 #include "engine/FaceEngine.h"
 
+#include <QDir>
 #include <QElapsedTimer>
+#include <QFile>
 
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
@@ -11,6 +13,13 @@
 #include <chrono>
 #include <cmath>
 #include <vector>
+
+#ifdef Q_OS_LINUX
+#include <fcntl.h>
+#include <linux/videodev2.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
+#endif
 
 CameraWorker::CameraWorker(FaceEngine *engine, QObject *parent)
     : QObject(parent)
@@ -119,6 +128,163 @@ void CameraWorker::updateIspLut(const cv::Mat &frameBgr)
     m_ispLut = std::move(lut);
 }
 
+void CameraWorker::initAutoExposure()
+{
+#ifdef Q_OS_LINUX
+    closeAutoExposure();
+    if (qEnvironmentVariable("FACESENTINEL_AUTO_EXPOSURE", QStringLiteral("1")) == QStringLiteral("0")) {
+        return;
+    }
+
+    const QDir sysDir(QStringLiteral("/sys/class/video4linux"));
+    const QStringList entries = sysDir.entryList({QStringLiteral("v4l-subdev*")}, QDir::Dirs | QDir::NoDotAndDotDot);
+    QString devPath;
+    for (const QString &entry : entries) {
+        QFile nameFile(sysDir.filePath(entry + QStringLiteral("/name")));
+        if (nameFile.open(QIODevice::ReadOnly)) {
+            const QByteArray name = nameFile.readAll().trimmed();
+            if (name.contains("imx219")) {
+                devPath = QStringLiteral("/dev/%1").arg(entry);
+                break;
+            }
+        }
+    }
+    if (devPath.isEmpty()) {
+        return;
+    }
+
+    const int fd = ::open(devPath.toUtf8().constData(), O_RDWR | O_NONBLOCK);
+    if (fd < 0) {
+        return;
+    }
+
+    auto queryAndGet = [fd](uint32_t cid, int &minOut, int &maxOut, int &valOut) -> bool {
+        struct v4l2_queryctrl qctrl{};
+        qctrl.id = cid;
+        if (::ioctl(fd, VIDIOC_QUERYCTRL, &qctrl) < 0) {
+            return false;
+        }
+        struct v4l2_control ctrl{};
+        ctrl.id = cid;
+        if (::ioctl(fd, VIDIOC_G_CTRL, &ctrl) < 0) {
+            return false;
+        }
+        minOut = qctrl.minimum;
+        maxOut = qctrl.maximum;
+        valOut = ctrl.value;
+        return true;
+    };
+
+    if (!queryAndGet(V4L2_CID_EXPOSURE, m_aeExpMin, m_aeExpMax, m_aeExpVal)
+        || !queryAndGet(V4L2_CID_ANALOGUE_GAIN, m_aeAnaMin, m_aeAnaMax, m_aeAnaVal)) {
+        ::close(fd);
+        return;
+    }
+
+    int rawDigMax = 384;
+    if (queryAndGet(V4L2_CID_DIGITAL_GAIN, m_aeDigMin, rawDigMax, m_aeDigVal)) {
+        m_aeDigMax = std::clamp(384, m_aeDigMin, rawDigMax);
+    } else {
+        m_aeDigMin = 256;
+        m_aeDigMax = 256;
+        m_aeDigVal = 256;
+    }
+
+    m_aeAnaMax = std::min(m_aeAnaMax, 210);
+    m_aeSubdevFd = fd;
+    m_aeCounter = 0;
+#endif
+}
+
+void CameraWorker::closeAutoExposure()
+{
+#ifdef Q_OS_LINUX
+    if (m_aeSubdevFd >= 0) {
+        ::close(m_aeSubdevFd);
+        m_aeSubdevFd = -1;
+    }
+#endif
+}
+
+void CameraWorker::updateAutoExposure(const cv::Mat &frameBgr)
+{
+#ifdef Q_OS_LINUX
+    if (m_aeSubdevFd < 0 || frameBgr.empty() || (m_aeCounter++ % 4) != 0) {
+        return;
+    }
+
+    const int roiX = frameBgr.cols / 5;
+    const int roiY = frameBgr.rows / 5;
+    const int roiW = std::max(1, frameBgr.cols * 3 / 5);
+    const int roiH = std::max(1, frameBgr.rows * 3 / 5);
+    cv::Mat thumb;
+    cv::resize(frameBgr(cv::Rect(roiX, roiY, roiW, roiH)), thumb, cv::Size(96, 72), 0, 0, cv::INTER_NEAREST);
+    const cv::Scalar m = cv::mean(thumb);
+    const double avg = 0.114 * m[0] + 0.587 * m[1] + 0.299 * m[2];
+
+    constexpr double kTargetLuma = 118.0;
+    constexpr double kLowLuma = 104.0;
+    constexpr double kHighLuma = 132.0;
+    if (avg >= kLowLuma && avg <= kHighLuma) {
+        return;
+    }
+
+    int nextExp = m_aeExpVal;
+    int nextAna = m_aeAnaVal;
+    int nextDig = m_aeDigVal;
+
+    auto setCtrl = [this](uint32_t cid, int val) -> bool {
+        struct v4l2_control ctrl{};
+        ctrl.id = cid;
+        ctrl.value = val;
+        return ::ioctl(m_aeSubdevFd, VIDIOC_S_CTRL, &ctrl) >= 0;
+    };
+
+    if (avg > kHighLuma) {
+        const double ratio = std::clamp(kTargetLuma / std::max(avg, 1.0), 0.35, 0.92);
+        if (nextDig > m_aeDigMin) {
+            nextDig = std::clamp(static_cast<int>(std::lround(nextDig * (0.55 + 0.45 * ratio))), m_aeDigMin, m_aeDigMax);
+        } else if (nextAna > 64) {
+            const int step = std::max(4, static_cast<int>(std::lround((nextAna - 64) * 0.45)));
+            nextAna = std::max(64, nextAna - step);
+        } else if (nextExp > std::max(m_aeExpMin, 260)) {
+            const int targetExp = static_cast<int>(std::lround(nextExp * (0.55 + 0.45 * ratio)));
+            nextExp = std::clamp(targetExp, std::max(m_aeExpMin, 260), m_aeExpMax);
+        } else if (nextAna > m_aeAnaMin) {
+            const int step = std::max(4, static_cast<int>(std::lround((nextAna - m_aeAnaMin) * 0.45)));
+            nextAna = std::max(m_aeAnaMin, nextAna - step);
+        } else if (nextExp > m_aeExpMin) {
+            const int targetExp = static_cast<int>(std::lround(nextExp * (0.55 + 0.45 * ratio)));
+            nextExp = std::clamp(targetExp, m_aeExpMin, m_aeExpMax);
+        }
+    } else {
+        const double ratio = std::clamp(kTargetLuma / std::max(avg, 12.0), 1.08, 2.2);
+        if (nextExp < m_aeExpMax) {
+            const int targetExp = static_cast<int>(std::lround(nextExp * (0.55 + 0.45 * ratio)));
+            nextExp = std::clamp(std::max(nextExp + 16, targetExp), m_aeExpMin, m_aeExpMax);
+        } else if (nextAna < m_aeAnaMax) {
+            const int step = std::max(4, static_cast<int>(std::lround((m_aeAnaMax - nextAna) * 0.35)));
+            nextAna = std::min(m_aeAnaMax, nextAna + step);
+        } else if (avg < 72.0 && nextDig < m_aeDigMax) {
+            const int step = std::max(8, static_cast<int>(std::lround((m_aeDigMax - nextDig) * 0.35)));
+            nextDig = std::min(m_aeDigMax, nextDig + step);
+        }
+    }
+
+    if (nextExp != m_aeExpVal && setCtrl(V4L2_CID_EXPOSURE, nextExp)) {
+        m_aeExpVal = nextExp;
+    }
+    if (nextAna != m_aeAnaVal && setCtrl(V4L2_CID_ANALOGUE_GAIN, nextAna)) {
+        m_aeAnaVal = nextAna;
+    }
+    if (nextDig != m_aeDigVal && setCtrl(V4L2_CID_DIGITAL_GAIN, nextDig)) {
+        m_aeDigVal = nextDig;
+    }
+#else
+    Q_UNUSED(frameBgr);
+#endif
+}
+
 bool CameraWorker::openCamera(cv::VideoCapture &cap, QString &sourceLabel)
 {
     const QString customPipeline = qEnvironmentVariable("FACESENTINEL_CAMERA_PIPELINE");
@@ -191,6 +357,7 @@ void CameraWorker::runLoop()
     }
 
     emit statusChanged(QStringLiteral("已连接: %1").arg(sourceLabel));
+    initAutoExposure();
 
     QElapsedTimer inferTimer;
     inferTimer.start();
@@ -205,6 +372,8 @@ void CameraWorker::runLoop()
             std::this_thread::sleep_for(std::chrono::milliseconds(15));
             continue;
         }
+
+        updateAutoExposure(frame);
 
         const cv::Mat *activeFrame = &frame;
 #ifdef Q_OS_LINUX
@@ -280,5 +449,6 @@ void CameraWorker::runLoop()
         }
     }
 
+    closeAutoExposure();
     cap.release();
 }

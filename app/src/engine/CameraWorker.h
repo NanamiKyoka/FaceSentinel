@@ -57,6 +57,9 @@ private:
     void runLoop();
     bool openCamera(cv::VideoCapture &cap, QString &sourceLabel);
     void updateIspLut(const cv::Mat &frameBgr);
+    void initAutoExposure();
+    void updateAutoExposure(const cv::Mat &frameBgr);
+    void closeAutoExposure();
 
     FaceEngine *m_engine = nullptr;
     std::atomic<bool> m_running{false};
@@ -68,4 +71,16 @@ private:
     cv::Mat m_latestRawFrame;
     cv::Mat m_ispLut;
     int m_lutCounter = 0;
+
+    int m_aeSubdevFd = -1;
+    int m_aeCounter = 0;
+    int m_aeExpMin = 4;
+    int m_aeExpMax = 1759;
+    int m_aeExpVal = 1750;
+    int m_aeAnaMin = 0;
+    int m_aeAnaMax = 232;
+    int m_aeAnaVal = 180;
+    int m_aeDigMin = 256;
+    int m_aeDigMax = 384;
+    int m_aeDigVal = 256;
 };
