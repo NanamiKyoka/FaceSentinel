@@ -10,8 +10,6 @@ qt_add_executable(facesentinel_app
     src/engine/CameraPreviewItem.h
     src/engine/CameraWorker.cpp
     src/engine/CameraWorker.h
-    src/engine/FaceEngine.cpp
-    src/engine/FaceEngine.h
     src/server/WebServer.cpp
     src/server/WebServer.h
     src/storage/DatabaseManager.cpp
@@ -47,6 +45,7 @@ target_include_directories(facesentinel_app
 
 target_link_libraries(facesentinel_app
     PRIVATE
+        facesentinel_engine
         Qt6::Core
         Qt6::Gui
         Qt6::Quick
