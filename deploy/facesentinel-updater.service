@@ -1,0 +1,16 @@
+[Unit]
+Description=FaceSentinel OTA Updater Watchdog
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/facesentinel
+Environment=FACESENTINEL_BASE_DIR=/opt/facesentinel
+Environment=FACESENTINEL_DATA_DIR=/opt/facesentinel/data
+Environment=FACESENTINEL_SERVICE=facesentinel-app
+ExecStart=/opt/facesentinel/bin/facesentinel-updater
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -10,14 +10,13 @@ CPUAffinity=0 1 2 3
 Environment=DISPLAY=:98
 Environment=QT_QPA_PLATFORM=xcb
 Environment=QT_QUICK_BACKEND=software
-Environment=FACESENTINEL_DB_PATH=/opt/facesentinel/data/facesentinel.db
+Environment=FACESENTINEL_DATA_DIR=/opt/facesentinel/data
 Environment=FACESENTINEL_MODELS_DIR=/opt/facesentinel/models
-Environment=FACESENTINEL_WEB_DIR=/opt/facesentinel/web
 Environment=FACESENTINEL_PORT=8000
 Environment=FACESENTINEL_WS_PORT=8001
 Environment=FACESENTINEL_AUTO_CAMERA=1
 Environment=OMP_NUM_THREADS=2
-ExecStart=/opt/facesentinel/bin/facesentinel_app
+ExecStart=/opt/facesentinel/current/bin/facesentinel_app
 Restart=on-failure
 RestartSec=3
 
