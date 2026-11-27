@@ -5,6 +5,8 @@ out/
 cmake-build-*/
 CMakeUserPresets.json
 compile_commands.json
+*.exe
+hub/storage/
 
 # Model weights & runtime data
 models/*.onnx

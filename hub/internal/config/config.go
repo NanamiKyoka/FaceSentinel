@@ -1,0 +1,44 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+)
+
+type Config struct {
+	HTTPAddr         string
+	PostgresDSN      string
+	MQTTBroker       string
+	MQTTClientID     string
+	MQTTUsername     string
+	MQTTPassword     string
+	ExtractorURL     string
+	JWTSecret        string
+	StorageDir       string
+	DefaultAdminUser string
+	DefaultAdminPass string
+}
+
+func Load() Config {
+	storageDir := envOr("HUB_STORAGE_DIR", filepath.Join(".", "storage"))
+	return Config{
+		HTTPAddr:         envOr("HUB_HTTP_ADDR", ":8080"),
+		PostgresDSN:      envOr("HUB_PG_DSN", "postgres://facesentinel:facesentinel@127.0.0.1:5432/facesentinel?sslmode=disable"),
+		MQTTBroker:       envOr("HUB_MQTT_BROKER", "tcp://127.0.0.1:1883"),
+		MQTTClientID:     envOr("HUB_MQTT_CLIENT_ID", "facesentinel-hub"),
+		MQTTUsername:     envOr("HUB_MQTT_USER", ""),
+		MQTTPassword:     envOr("HUB_MQTT_PASS", ""),
+		ExtractorURL:     envOr("HUB_EXTRACTOR_URL", "http://127.0.0.1:9001"),
+		JWTSecret:        envOr("HUB_JWT_SECRET", "facesentinel-dev-jwt-secret-change-in-prod"),
+		StorageDir:       storageDir,
+		DefaultAdminUser: envOr("HUB_ADMIN_USER", "admin"),
+		DefaultAdminPass: envOr("HUB_ADMIN_PASS", "facesentinel123"),
+	}
+}
+
+func envOr(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}
