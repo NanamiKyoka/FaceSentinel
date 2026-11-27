@@ -1,0 +1,1082 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import {
+  api,
+  getToken,
+  setToken,
+  type AccessGroup,
+  type AccessLogItem,
+  type AlertItem,
+  type Building,
+  type DeviceItem,
+  type GroupDetails,
+  type OtaRelease,
+  type OtaTask,
+  type OverviewStats,
+  type PendingPairing,
+  type PersonItem,
+  type Zone,
+} from './api'
+
+type TabKey = 'overview' | 'devices' | 'persons' | 'groups' | 'ota'
+
+const token = ref(getToken())
+const activeTab = ref<TabKey>('overview')
+const statusMessage = ref('')
+const errorMessage = ref('')
+const busy = ref(false)
+
+const loginUsername = ref('')
+const loginPassword = ref('')
+const showPassword = ref(false)
+
+const overview = ref<OverviewStats | null>(null)
+const zones = ref<Zone[]>([])
+const buildings = ref<Building[]>([])
+const pendingPairings = ref<PendingPairing[]>([])
+const devices = ref<DeviceItem[]>([])
+const persons = ref<PersonItem[]>([])
+const groups = ref<AccessGroup[]>([])
+const selectedGroupId = ref('')
+const groupDetails = ref<GroupDetails | null>(null)
+const logs = ref<AccessLogItem[]>([])
+const alerts = ref<AlertItem[]>([])
+const otaReleases = ref<OtaRelease[]>([])
+const otaTasks = ref<OtaTask[]>([])
+
+const zoneForm = ref({ code: '', name: '', description: '' })
+const buildingForm = ref({ zone_id: '', code: '', name: '', floors: 6, gender_policy: 'MIX' })
+const pairForm = ref({ pairing_code: '', device_code: '', name: '', building_id: '', direction: 'IN' })
+const enrollForm = ref({
+  person_no: '',
+  name: '',
+  gender: 'M',
+  phone_masked: '',
+  department: '',
+  person_type: 'STUDENT',
+  home_building_id: '',
+  room_no: '',
+  group_id: '',
+})
+const enrollPhoto = ref<File | null>(null)
+const enrollPreviewUrl = ref('')
+
+const groupForm = ref({ name: '', scope_type: 'BUILDING' })
+const targetBindForm = ref({ target_type: 'BUILDING', target_id: '' })
+const memberBindForm = ref({ person_uuid: '', valid_from: '', valid_to: '', start_time: '', end_time: '' })
+
+const otaForm = ref({ artifact_type: 'APP', version: '', arch: 'linux-arm64', min_compatible_version: '0.2.0' })
+const otaFile = ref<File | null>(null)
+const selectedRolloutReleaseId = ref('')
+const selectedRolloutDeviceIds = ref<string[]>([])
+
+const confirmDeleteDialog = ref<HTMLDialogElement | null>(null)
+const pendingDeletePerson = ref<PersonItem | null>(null)
+
+const pairDialog = ref<HTMLDialogElement | null>(null)
+
+let refreshTimer: number | undefined
+
+const unresolvedAlerts = computed(() => alerts.value.filter((a) => !a.resolved))
+
+function notify(msg: string) {
+  errorMessage.value = ''
+  statusMessage.value = msg
+}
+
+function notifyError(err: unknown) {
+  statusMessage.value = ''
+  errorMessage.value = err instanceof Error ? err.message : String(err)
+}
+
+function fmtTime(iso: string | number | null | undefined): string {
+  if (!iso) return '-'
+  const d = typeof iso === 'number' ? new Date(iso * 1000) : new Date(iso)
+  if (Number.isNaN(d.getTime())) return String(iso)
+  return d.toLocaleString('zh-CN', { hour12: false })
+}
+
+async function loadAll() {
+  if (!token.value) return
+  try {
+    const [ov, zs, bs, pp, ds, ps, gs, ls, als, rels, tks] = await Promise.all([
+      api.overview(),
+      api.zones(),
+      api.buildings(),
+      api.pendingPairings(),
+      api.devices(),
+      api.persons(),
+      api.groups(),
+      api.logs(),
+      api.alerts(),
+      api.otaReleases(),
+      api.otaTasks(),
+    ])
+    overview.value = ov
+    zones.value = zs
+    buildings.value = bs
+    pendingPairings.value = pp
+    devices.value = ds
+    persons.value = ps
+    groups.value = gs
+    logs.value = ls
+    alerts.value = als
+    otaReleases.value = rels
+    otaTasks.value = tks
+
+    if (!buildingForm.value.zone_id && zs.length > 0) buildingForm.value.zone_id = zs[0].id
+    if (!pairForm.value.building_id && bs.length > 0) pairForm.value.building_id = bs[0].id
+    if (!targetBindForm.value.target_id && bs.length > 0) targetBindForm.value.target_id = bs[0].id
+    if (!selectedGroupId.value && gs.length > 0) {
+      selectedGroupId.value = gs[0].group_id
+      await loadGroupDetails()
+    } else if (selectedGroupId.value) {
+      await loadGroupDetails()
+    }
+    if (!selectedRolloutReleaseId.value && rels.length > 0) {
+      selectedRolloutReleaseId.value = rels[0].release_id
+    }
+  } catch (err) {
+    if (!getToken()) {
+      token.value = ''
+    } else {
+      notifyError(err)
+    }
+  }
+}
+
+async function loadGroupDetails() {
+  if (!selectedGroupId.value) {
+    groupDetails.value = null
+    return
+  }
+  groupDetails.value = await api.groupDetails(selectedGroupId.value)
+}
+
+async function handleLogin() {
+  busy.value = true
+  try {
+    const res = await api.login(loginUsername.value.trim(), loginPassword.value)
+    setToken(res.access_token)
+    token.value = res.access_token
+    loginPassword.value = ''
+    notify('登录成功')
+    await loadAll()
+  } catch (err) {
+    notifyError(err)
+  } finally {
+    busy.value = false
+  }
+}
+
+function handleLogout() {
+  setToken('')
+  token.value = ''
+}
+
+async function submitZone() {
+  busy.value = true
+  try {
+    await api.createZone(zoneForm.value)
+    zoneForm.value = { code: '', name: '', description: '' }
+    notify('宿舍园区已创建')
+    await loadAll()
+  } catch (err) {
+    notifyError(err)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function submitBuilding() {
+  busy.value = true
+  try {
+    await api.createBuilding(buildingForm.value)
+    buildingForm.value.code = ''
+    buildingForm.value.name = ''
+    notify('宿舍楼栋已创建')
+    await loadAll()
+  } catch (err) {
+    notifyError(err)
+  } finally {
+    busy.value = false
+  }
+}
+
+function openApprovePairing(p: PendingPairing) {
+  pairForm.value.pairing_code = p.pairing_code
+  pairForm.value.device_code = ''
+  pairForm.value.name = ''
+  if (!pairForm.value.building_id && buildings.value.length > 0) {
+    pairForm.value.building_id = buildings.value[0].id
+  }
+  pairDialog.value?.showModal()
+}
+
+async function submitApprovePairing() {
+  busy.value = true
+  try {
+    await api.approvePairing(pairForm.value)
+    pairDialog.value?.close()
+    notify(`设备 ${pairForm.value.device_code} 已完成配对绑定`)
+    await loadAll()
+  } catch (err) {
+    notifyError(err)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function sendDeviceCmd(deviceId: string, action: string) {
+  busy.value = true
+  try {
+    await api.sendCommand(deviceId, action, action === 'OPEN_DOOR' ? { duration_ms: 3000, operator: 'web_admin' } : {})
+    notify(`指令 ${action} 已通过 MQTT 下发`)
+  } catch (err) {
+    notifyError(err)
+  } finally {
+    busy.value = false
+  }
+}
+
+function onPhotoSelected(ev: Event) {
+  const input = ev.target as HTMLInputElement
+  const file = input.files?.[0] ?? null
+  enrollPhoto.value = file
+  if (enrollPreviewUrl.value) URL.revokeObjectURL(enrollPreviewUrl.value)
+  enrollPreviewUrl.value = file ? URL.createObjectURL(file) : ''
+}
+
+async function submitEnrollPerson() {
+  if (!enrollPhoto.value) {
+    notifyError(new Error('请先选择人脸照片'))
+    return
+  }
+  busy.value = true
+  try {
+    const fd = new FormData()
+    fd.append('person_no', enrollForm.value.person_no.trim())
+    fd.append('name', enrollForm.value.name.trim())
+    fd.append('gender', enrollForm.value.gender)
+    fd.append('phone_masked', enrollForm.value.phone_masked.trim())
+    fd.append('department', enrollForm.value.department.trim())
+    fd.append('person_type', enrollForm.value.person_type)
+    if (enrollForm.value.home_building_id) fd.append('home_building_id', enrollForm.value.home_building_id)
+    if (enrollForm.value.room_no.trim()) fd.append('room_no', enrollForm.value.room_no.trim())
+    if (enrollForm.value.group_id) fd.append('group_id', enrollForm.value.group_id)
+    fd.append('photo', enrollPhoto.value)
+
+    await api.enrollPerson(fd)
+    enrollForm.value.person_no = ''
+    enrollForm.value.name = ''
+    enrollForm.value.room_no = ''
+    enrollPhoto.value = null
+    if (enrollPreviewUrl.value) {
+      URL.revokeObjectURL(enrollPreviewUrl.value)
+      enrollPreviewUrl.value = ''
+    }
+    notify('建档成功：已完成人脸质量检测、SFace 特征提取并推送给对应门禁')
+    await loadAll()
+  } catch (err) {
+    notifyError(err)
+  } finally {
+    busy.value = false
+  }
+}
+
+function askDeletePerson(p: PersonItem) {
+  pendingDeletePerson.value = p
+  confirmDeleteDialog.value?.showModal()
+}
+
+async function handleConfirmDeleteClose() {
+  const dlg = confirmDeleteDialog.value
+  if (!dlg) return
+  const ret = dlg.returnValue
+  dlg.returnValue = ''
+  if (ret !== 'delete' || !pendingDeletePerson.value) {
+    pendingDeletePerson.value = null
+    return
+  }
+  const target = pendingDeletePerson.value
+  pendingDeletePerson.value = null
+  busy.value = true
+  try {
+    await api.deletePerson(target.person_uuid)
+    notify(`已注销 ${target.name} 并向边缘门禁下发删除墓碑`)
+    await loadAll()
+  } catch (err) {
+    notifyError(err)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function submitGroup() {
+  busy.value = true
+  try {
+    const created = await api.createGroup(groupForm.value)
+    groupForm.value.name = ''
+    selectedGroupId.value = created.group_id
+    notify(`权限组 ${created.name} 已创建`)
+    await loadAll()
+  } catch (err) {
+    notifyError(err)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function submitBindTarget() {
+  if (!selectedGroupId.value) return
+  busy.value = true
+  try {
+    const tid = targetBindForm.value.target_type === 'GLOBAL' ? undefined : targetBindForm.value.target_id
+    await api.bindGroupTarget(selectedGroupId.value, targetBindForm.value.target_type, tid)
+    notify('已绑定权限组作用范围并触发增量同步')
+    await loadAll()
+  } catch (err) {
+    notifyError(err)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function submitAddGroupMember() {
+  if (!selectedGroupId.value || !memberBindForm.value.person_uuid) return
+  busy.value = true
+  try {
+    const body: { person_uuid: string; valid_from?: number; valid_to?: number; schedule_json?: Record<string, string> } = {
+      person_uuid: memberBindForm.value.person_uuid,
+    }
+    if (memberBindForm.value.valid_from) {
+      body.valid_from = Math.floor(new Date(memberBindForm.value.valid_from).getTime() / 1000)
+    }
+    if (memberBindForm.value.valid_to) {
+      body.valid_to = Math.floor(new Date(memberBindForm.value.valid_to).getTime() / 1000)
+    }
+    if (memberBindForm.value.start_time && memberBindForm.value.end_time) {
+      body.schedule_json = { start: memberBindForm.value.start_time, end: memberBindForm.value.end_time }
+    }
+    await api.addGroupMember(selectedGroupId.value, body)
+    notify('已将人员加入权限组并通知边缘端')
+    await loadAll()
+  } catch (err) {
+    notifyError(err)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function removeMember(personUuid: string) {
+  if (!selectedGroupId.value) return
+  busy.value = true
+  try {
+    await api.removeGroupMember(selectedGroupId.value, personUuid)
+    notify('已移出权限组并下发同步撤销')
+    await loadAll()
+  } catch (err) {
+    notifyError(err)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function resolveAlert(alertUuid: string) {
+  try {
+    await api.resolveAlert(alertUuid)
+    await loadAll()
+  } catch (err) {
+    notifyError(err)
+  }
+}
+
+function onOtaFileSelected(ev: Event) {
+  const input = ev.target as HTMLInputElement
+  otaFile.value = input.files?.[0] ?? null
+}
+
+async function submitOtaRelease() {
+  if (!otaFile.value) {
+    notifyError(new Error('请先选择升级包 (.tar.gz)'))
+    return
+  }
+  busy.value = true
+  try {
+    const fd = new FormData()
+    fd.append('artifact_type', otaForm.value.artifact_type)
+    fd.append('version', otaForm.value.version.trim())
+    fd.append('arch', otaForm.value.arch.trim())
+    fd.append('min_compatible_version', otaForm.value.min_compatible_version.trim())
+    fd.append('file', otaFile.value)
+    const rel = await api.createOtaRelease(fd)
+    selectedRolloutReleaseId.value = rel.release_id
+    otaForm.value.version = ''
+    otaFile.value = null
+    notify(`OTA 版本 ${rel.version} 已发布并生成 Ed25519 签名`)
+    await loadAll()
+  } catch (err) {
+    notifyError(err)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function submitOtaRollout() {
+  if (!selectedRolloutReleaseId.value || selectedRolloutDeviceIds.value.length === 0) {
+    notifyError(new Error('请选择发布版本和至少一台目标设备'))
+    return
+  }
+  busy.value = true
+  try {
+    await api.rolloutOta(selectedRolloutReleaseId.value, selectedRolloutDeviceIds.value)
+    notify(`已向 ${selectedRolloutDeviceIds.value.length} 台设备下发 OTA 升级任务`)
+    await loadAll()
+  } catch (err) {
+    notifyError(err)
+  } finally {
+    busy.value = false
+  }
+}
+
+onMounted(() => {
+  if (token.value) {
+    loadAll()
+  }
+  refreshTimer = window.setInterval(() => {
+    if (token.value) loadAll()
+  }, 10000)
+})
+
+onUnmounted(() => {
+  if (refreshTimer) window.clearInterval(refreshTimer)
+})
+</script>
+
+<template>
+  <div v-if="!token" class="login-shell">
+    <main class="card login-card">
+      <h1>FaceSentinel 管理中心</h1>
+      <p style="color: var(--muted); font-size: 0.9rem; margin-top: 0">
+        校园宿舍人脸门禁云端后台 · 默认账号 admin / facesentinel123
+      </p>
+      <form @submit.prevent="handleLogin" method="post">
+        <div class="field">
+          <label for="login-username">管理员账号</label>
+          <input
+            id="login-username"
+            v-model="loginUsername"
+            name="username"
+            type="text"
+            autocomplete="username"
+            autocorrect="off"
+            autocapitalize="none"
+            spellcheck="false"
+            enterkeyhint="next"
+            required
+          />
+        </div>
+        <div class="field">
+          <label for="login-password">密码</label>
+          <div class="password-row">
+            <input
+              id="login-password"
+              v-model="loginPassword"
+              name="password"
+              :type="showPassword ? 'text' : 'password'"
+              autocomplete="current-password"
+              enterkeyhint="done"
+              required
+            />
+            <button
+              type="button"
+              class="btn"
+              :aria-pressed="showPassword"
+              @click="showPassword = !showPassword"
+            >
+              {{ showPassword ? '隐藏' : '显示' }}
+            </button>
+          </div>
+        </div>
+        <div v-if="errorMessage" role="alert" style="color: var(--danger); margin-bottom: 0.75rem; font-size: 0.875rem">
+          {{ errorMessage }}
+        </div>
+        <button type="submit" class="btn btn-primary" style="width: 100%" :disabled="busy">
+          {{ busy ? '登录中...' : '登录管理中心' }}
+        </button>
+      </form>
+    </main>
+  </div>
+
+  <div v-else class="layout">
+    <aside class="sidebar">
+      <div style="margin-bottom: 0.5rem">
+        <div style="font-size: 1.15rem; font-weight: 700">FaceSentinel Hub</div>
+        <div style="font-size: 0.8rem; color: var(--muted)">校园宿舍门禁管理中心</div>
+      </div>
+
+      <button type="button" class="nav-btn" :class="{ active: activeTab === 'overview' }" @click="activeTab = 'overview'">
+        <span>总览与告警</span>
+        <span v-if="unresolvedAlerts.length" class="badge badge-err">{{ unresolvedAlerts.length }}</span>
+      </button>
+      <button type="button" class="nav-btn" :class="{ active: activeTab === 'devices' }" @click="activeTab = 'devices'">
+        <span>楼栋与设备</span>
+        <span v-if="pendingPairings.length" class="badge badge-warn">{{ pendingPairings.length }}</span>
+      </button>
+      <button type="button" class="nav-btn" :class="{ active: activeTab === 'persons' }" @click="activeTab = 'persons'">
+        <span>人员统一建档</span>
+        <span class="badge">{{ persons.length }}</span>
+      </button>
+      <button type="button" class="nav-btn" :class="{ active: activeTab === 'groups' }" @click="activeTab = 'groups'">
+        <span>权限与时段组</span>
+        <span class="badge">{{ groups.length }}</span>
+      </button>
+      <button type="button" class="nav-btn" :class="{ active: activeTab === 'ota' }" @click="activeTab = 'ota'">
+        <span>OTA 升级中心</span>
+      </button>
+
+      <div style="margin-top: auto; display: flex; flex-direction: column; gap: 0.5rem">
+        <button type="button" class="btn" @click="loadAll">刷新数据</button>
+        <button type="button" class="btn" @click="handleLogout">退出登录</button>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div role="status" aria-live="polite" class="sr-status">
+        <span v-if="statusMessage" style="color: var(--success)">{{ statusMessage }}</span>
+        <span v-if="errorMessage" style="color: var(--danger)">{{ errorMessage }}</span>
+      </div>
+
+      <!-- Tab 1: Overview & Logs & Alerts -->
+      <section v-if="activeTab === 'overview'">
+        <div v-if="overview" class="grid-cards">
+          <div class="card">
+            <div style="color: var(--muted); font-size: 0.85rem">在线门禁设备</div>
+            <div style="font-size: 1.75rem; font-weight: 700">{{ overview.online_devices }} / {{ overview.total_devices }}</div>
+          </div>
+          <div class="card">
+            <div style="color: var(--muted); font-size: 0.85rem">统一底库人员</div>
+            <div style="font-size: 1.75rem; font-weight: 700">{{ overview.total_persons }}</div>
+          </div>
+          <div class="card">
+            <div style="color: var(--muted); font-size: 0.85rem">今日通行 / 假体拦截</div>
+            <div style="font-size: 1.75rem; font-weight: 700">{{ overview.today_pass_count }} / {{ overview.today_spoof_count }}</div>
+          </div>
+          <div class="card">
+            <div style="color: var(--muted); font-size: 0.85rem">同步游标 (sync_seq)</div>
+            <div style="font-size: 1.75rem; font-weight: 700">{{ overview.latest_sync_seq }}</div>
+          </div>
+        </div>
+
+        <div class="card" style="margin-bottom: 1rem">
+          <h2 id="alerts-caption" style="margin-top: 0; font-size: 1.05rem">设备与安全告警</h2>
+          <div tabindex="0" role="region" aria-labelledby="alerts-caption" class="table-wrapper">
+            <table>
+              <thead>
+                <tr>
+                  <th>设备</th>
+                  <th>楼栋</th>
+                  <th>类型</th>
+                  <th>级别</th>
+                  <th>时间</th>
+                  <th>状态</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="a in alerts" :key="a.alert_uuid">
+                  <th>{{ a.device_code }}</th>
+                  <td data-label="楼栋">{{ a.building_name }}</td>
+                  <td data-label="类型">{{ a.alert_type }}</td>
+                  <td data-label="级别">
+                    <span class="badge" :class="a.severity === 'CRITICAL' ? 'badge-err' : 'badge-warn'">{{ a.severity }}</span>
+                  </td>
+                  <td data-label="时间">{{ fmtTime(a.occurred_at) }}</td>
+                  <td data-label="状态">{{ a.resolved ? '已处理' : '待处理' }}</td>
+                  <td data-label="操作">
+                    <button v-if="!a.resolved" type="button" class="btn" @click="resolveAlert(a.alert_uuid)">标记已处理</button>
+                  </td>
+                </tr>
+                <tr v-if="alerts.length === 0">
+                  <td colspan="7" style="color: var(--muted)">暂无告警记录</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2 id="logs-caption" style="margin-top: 0; font-size: 1.05rem">全校宿舍实时通行流水</h2>
+          <div tabindex="0" role="region" aria-labelledby="logs-caption" class="table-wrapper">
+            <table>
+              <thead>
+                <tr>
+                  <th>时间</th>
+                  <th>设备 / 楼栋</th>
+                  <th>人员</th>
+                  <th>方向</th>
+                  <th>事件</th>
+                  <th>活体 / 相似度</th>
+                  <th>抓拍</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="l in logs" :key="l.log_uuid">
+                  <th>{{ fmtTime(l.occurred_at) }}</th>
+                  <td data-label="设备 / 楼栋">{{ l.device_code }} ({{ l.building_name }})</td>
+                  <td data-label="人员">{{ l.person_name }}</td>
+                  <td data-label="方向">{{ l.direction }}</td>
+                  <td data-label="事件">
+                    <span class="badge" :class="l.event_type === 'PASS' ? 'badge-ok' : 'badge-err'">{{ l.event_type }}</span>
+                  </td>
+                  <td data-label="活体 / 相似度">{{ l.liveness_status }} ({{ l.liveness_score.toFixed(2) }} / {{ l.similarity_score.toFixed(2) }})</td>
+                  <td data-label="抓拍">
+                    <a v-if="l.snapshot_path" :href="api.snapshotUrl(l.snapshot_path)" target="_blank" style="color: var(--primary)">查看</a>
+                    <span v-else style="color: var(--muted)">-</span>
+                  </td>
+                </tr>
+                <tr v-if="logs.length === 0">
+                  <td colspan="7" style="color: var(--muted)">暂无通行流水</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 2: Zones, Buildings, Devices & Pairing -->
+      <section v-if="activeTab === 'devices'">
+        <div v-if="pendingPairings.length > 0" class="card" style="margin-bottom: 1rem; border-color: var(--warning)">
+          <h2 style="margin-top: 0; font-size: 1.05rem; color: var(--warning)">待认领门禁设备 ({{ pendingPairings.length }})</h2>
+          <div style="display: flex; flex-wrap: wrap; gap: 0.75rem">
+            <div v-for="p in pendingPairings" :key="p.hw_uid" class="card" style="min-width: 260px">
+              <div style="font-size: 1.5rem; font-weight: 700; letter-spacing: 3px; color: var(--warning)">{{ p.pairing_code }}</div>
+              <div style="font-size: 0.8rem; color: var(--muted); margin: 0.25rem 0">hw_uid: {{ p.hw_uid }} · IP: {{ p.ip_address }}</div>
+              <button type="button" class="btn btn-primary" @click="openApprovePairing(p)">审批并绑定楼栋</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="grid-2" style="margin-bottom: 1rem">
+          <form class="card" @submit.prevent="submitZone">
+            <h2 style="margin-top: 0; font-size: 1.05rem">新建宿舍园区</h2>
+            <div class="field">
+              <label for="z-code">园区编码</label>
+              <input id="z-code" v-model="zoneForm.code" type="text" required placeholder="例如 EAST" />
+            </div>
+            <div class="field">
+              <label for="z-name">园区名称</label>
+              <input id="z-name" v-model="zoneForm.name" type="text" required placeholder="例如 东区宿舍" />
+            </div>
+            <button type="submit" class="btn btn-primary" :disabled="busy">创建园区</button>
+          </form>
+
+          <form class="card" @submit.prevent="submitBuilding">
+            <h2 style="margin-top: 0; font-size: 1.05rem">新建宿舍楼栋</h2>
+            <div class="field">
+              <label for="b-zone">所属园区</label>
+              <select id="b-zone" v-model="buildingForm.zone_id" required>
+                <option v-for="z in zones" :key="z.id" :value="z.id">{{ z.name }} ({{ z.code }})</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="b-code">楼栋编码</label>
+              <input id="b-code" v-model="buildingForm.code" type="text" required placeholder="例如 E3" />
+            </div>
+            <div class="field">
+              <label for="b-name">楼栋名称</label>
+              <input id="b-name" v-model="buildingForm.name" type="text" required placeholder="例如 东区3号楼" />
+            </div>
+            <div class="field">
+              <label for="b-gender">性别门禁策略（防呆校验）</label>
+              <select id="b-gender" v-model="buildingForm.gender_policy">
+                <option value="M">仅限男生 (M)</option>
+                <option value="F">仅限女生 (F)</option>
+                <option value="MIX">混合 / 通用 (MIX)</option>
+              </select>
+            </div>
+            <button type="submit" class="btn btn-primary" :disabled="busy">创建楼栋</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <h2 id="devices-caption" style="margin-top: 0; font-size: 1.05rem">已接入门禁终端</h2>
+          <div tabindex="0" role="region" aria-labelledby="devices-caption" class="table-wrapper">
+            <table>
+              <thead>
+                <tr>
+                  <th>设备编号</th>
+                  <th>所属楼栋</th>
+                  <th>方向</th>
+                  <th>状态</th>
+                  <th>同步游标</th>
+                  <th>温度 / 版本</th>
+                  <th>远程控制</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="d in devices" :key="d.device_id">
+                  <th>{{ d.device_code }}</th>
+                  <td data-label="所属楼栋">{{ d.building_name }}</td>
+                  <td data-label="方向">{{ d.direction }}</td>
+                  <td data-label="状态">
+                    <span class="badge" :class="d.status === 'ONLINE' ? 'badge-ok' : 'badge-warn'">{{ d.status }}</span>
+                  </td>
+                  <td data-label="同步游标">{{ d.last_sync_seq }}</td>
+                  <td data-label="温度 / 版本">{{ d.cpu_temp_c != null ? d.cpu_temp_c.toFixed(1) + '°C' : '-' }} · {{ d.app_version || '-' }}</td>
+                  <td data-label="远程控制" style="display: flex; gap: 0.4rem">
+                    <button type="button" class="btn btn-primary" @click="sendDeviceCmd(d.device_id, 'OPEN_DOOR')">远程开门</button>
+                    <button type="button" class="btn" @click="sendDeviceCmd(d.device_id, 'FORCE_RESYNC')">强制同步</button>
+                  </td>
+                </tr>
+                <tr v-if="devices.length === 0">
+                  <td colspan="7" style="color: var(--muted)">暂无已绑定设备</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 3: Centralized Face Enrollment -->
+      <section v-if="activeTab === 'persons'">
+        <div class="grid-2">
+          <form class="card" @submit.prevent="submitEnrollPerson">
+            <h2 style="margin-top: 0; font-size: 1.05rem">统一人员建档与特征提取</h2>
+            <div class="field">
+              <label for="p-no">学号 / 工号</label>
+              <input id="p-no" v-model="enrollForm.person_no" type="text" required />
+            </div>
+            <div class="field">
+              <label for="p-name">姓名</label>
+              <input id="p-name" v-model="enrollForm.name" type="text" autocomplete="name" required />
+            </div>
+            <div class="field">
+              <label for="p-gender">性别（用于楼栋性别隔离校验）</label>
+              <select id="p-gender" v-model="enrollForm.gender">
+                <option value="M">男 (M)</option>
+                <option value="F">女 (F)</option>
+                <option value="U">未指定 (U)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="p-type">人员身份</label>
+              <select id="p-type" v-model="enrollForm.person_type">
+                <option value="STUDENT">在校学生</option>
+                <option value="DORM_STAFF">宿管阿姨/辅导员</option>
+                <option value="MAINTENANCE">维修/保洁</option>
+                <option value="VISITOR">临时访客</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="p-dept">学院 / 部门</label>
+              <input id="p-dept" v-model="enrollForm.department" type="text" />
+            </div>
+            <div class="field">
+              <label for="p-bldg">归属楼栋</label>
+              <select id="p-bldg" v-model="enrollForm.home_building_id">
+                <option value="">不限</option>
+                <option v-for="b in buildings" :key="b.id" :value="b.id">{{ b.name }} ({{ b.gender_policy }})</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="p-room">宿舍号</label>
+              <input id="p-room" v-model="enrollForm.room_no" type="text" />
+            </div>
+            <div class="field">
+              <label for="p-group">同时加入权限组</label>
+              <select id="p-group" v-model="enrollForm.group_id">
+                <option value="">暂不加入</option>
+                <option v-for="g in groups" :key="g.group_id" :value="g.group_id">{{ g.name }}</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="p-photo">正脸证件照（将由中心 YuNet+SFace 质检并提取 512B 特征）</label>
+              <input id="p-photo" type="file" accept="image/*" required @change="onPhotoSelected" />
+              <img v-if="enrollPreviewUrl" :src="enrollPreviewUrl" alt="待录入人像预览" style="max-height: 120px; border-radius: 8px; margin-top: 0.4rem; object-fit: contain" />
+            </div>
+            <button type="submit" class="btn btn-primary" :disabled="busy">提取特征并下发门禁</button>
+          </form>
+
+          <div class="card">
+            <h2 id="persons-caption" style="margin-top: 0; font-size: 1.05rem">全校人员底库 ({{ persons.length }})</h2>
+            <div tabindex="0" role="region" aria-labelledby="persons-caption" class="table-wrapper">
+              <table>
+                <thead>
+                  <tr>
+                    <th>人员</th>
+                    <th>学/工号</th>
+                    <th>性别 / 身份</th>
+                    <th>特征数</th>
+                    <th>操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="p in persons" :key="p.person_uuid">
+                    <th>
+                      <div style="display: flex; align-items: center; gap: 0.5rem">
+                        <img :src="api.personPhotoUrl(p.person_uuid)" class="avatar" alt="" />
+                        <span>{{ p.name }}</span>
+                      </div>
+                    </th>
+                    <td data-label="学/工号">{{ p.person_no }}</td>
+                    <td data-label="性别 / 身份">{{ p.gender }} · {{ p.person_type }}</td>
+                    <td data-label="特征数">{{ p.embedding_count }}</td>
+                    <td data-label="操作">
+                      <button type="button" class="btn btn-danger" @click="askDeletePerson(p)">注销</button>
+                    </td>
+                  </tr>
+                  <tr v-if="persons.length === 0">
+                    <td colspan="5" style="color: var(--muted)">暂无录入人员</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 4: Access Groups & Schedules -->
+      <section v-if="activeTab === 'groups'">
+        <div class="grid-2" style="margin-bottom: 1rem">
+          <form class="card" @submit.prevent="submitGroup">
+            <h2 style="margin-top: 0; font-size: 1.05rem">新建门禁权限组</h2>
+            <div class="field">
+              <label for="g-name">权限组名称</label>
+              <input id="g-name" v-model="groupForm.name" type="text" required placeholder="例如 东3栋学生组 / 维修工组" />
+            </div>
+            <div class="field">
+              <label for="g-scope">作用域层级</label>
+              <select id="g-scope" v-model="groupForm.scope_type">
+                <option value="BUILDING">楼栋级 (BUILDING)</option>
+                <option value="ZONE">园区级 (ZONE)</option>
+                <option value="GLOBAL">全校级 (GLOBAL)</option>
+              </select>
+            </div>
+            <button type="submit" class="btn btn-primary" :disabled="busy">创建权限组</button>
+          </form>
+
+          <div class="card">
+            <h2 style="margin-top: 0; font-size: 1.05rem">管理选定权限组</h2>
+            <div class="field">
+              <label for="sel-group">选择权限组</label>
+              <select id="sel-group" v-model="selectedGroupId" @change="loadGroupDetails">
+                <option v-for="g in groups" :key="g.group_id" :value="g.group_id">{{ g.name }} ({{ g.member_count }} 人)</option>
+              </select>
+            </div>
+
+            <form v-if="selectedGroupId" @submit.prevent="submitBindTarget" style="display: flex; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 1rem">
+              <select v-model="targetBindForm.target_type" aria-label="目标类型">
+                <option value="BUILDING">绑定楼栋</option>
+                <option value="ZONE">绑定园区</option>
+                <option value="GLOBAL">全校通用</option>
+              </select>
+              <select v-if="targetBindForm.target_type === 'BUILDING'" v-model="targetBindForm.target_id" aria-label="目标楼栋">
+                <option v-for="b in buildings" :key="b.id" :value="b.id">{{ b.name }}</option>
+              </select>
+              <select v-if="targetBindForm.target_type === 'ZONE'" v-model="targetBindForm.target_id" aria-label="目标园区">
+                <option v-for="z in zones" :key="z.id" :value="z.id">{{ z.name }}</option>
+              </select>
+              <button type="submit" class="btn btn-primary" :disabled="busy">绑定门禁范围</button>
+            </form>
+
+            <div v-if="groupDetails" style="font-size: 0.85rem; color: var(--muted)">
+              已覆盖范围：
+              <span v-for="t in groupDetails.targets" :key="t.id" class="badge" style="margin-inline-end: 0.35rem">{{ t.target_type }}: {{ t.target_name }}</span>
+              <span v-if="groupDetails.targets.length === 0">尚未绑定门禁范围</span>
+            </div>
+          </div>
+        </div>
+
+        <div v-if="groupDetails" class="grid-2">
+          <form class="card" @submit.prevent="submitAddGroupMember">
+            <h2 style="margin-top: 0; font-size: 1.05rem">添加组员（支持有效期与每日时段）</h2>
+            <div class="field">
+              <label for="m-person">选择人员</label>
+              <select id="m-person" v-model="memberBindForm.person_uuid" required>
+                <option v-for="p in persons" :key="p.person_uuid" :value="p.person_uuid">{{ p.name }} ({{ p.person_no }} · {{ p.gender }})</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="m-vf">生效起期（可选）</label>
+              <input id="m-vf" v-model="memberBindForm.valid_from" type="datetime-local" />
+            </div>
+            <div class="field">
+              <label for="m-vt">失效止期（访客到期本地自动失效，可选）</label>
+              <input id="m-vt" v-model="memberBindForm.valid_to" type="datetime-local" />
+            </div>
+            <div class="field">
+              <label for="m-start">每日允许时段（例如维修工 08:00 - 18:00，可选）</label>
+              <div style="display: flex; gap: 0.5rem; align-items: center">
+                <input id="m-start" v-model="memberBindForm.start_time" type="time" />
+                <span>至</span>
+                <input v-model="memberBindForm.end_time" type="time" aria-label="结束时间" />
+              </div>
+            </div>
+            <button type="submit" class="btn btn-primary" :disabled="busy">授权并下发同步</button>
+          </form>
+
+          <div class="card">
+            <h2 id="gm-caption" style="margin-top: 0; font-size: 1.05rem">当前组内成员 ({{ groupDetails.members.length }})</h2>
+            <div tabindex="0" role="region" aria-labelledby="gm-caption" class="table-wrapper">
+              <table>
+                <thead>
+                  <tr>
+                    <th>姓名</th>
+                    <th>学/工号</th>
+                    <th>有效期至</th>
+                    <th>时段</th>
+                    <th>操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="m in groupDetails.members" :key="m.person_uuid">
+                    <th>{{ m.name }}</th>
+                    <td data-label="学/工号">{{ m.person_no }}</td>
+                    <td data-label="有效期至">{{ fmtTime(m.valid_to) }}</td>
+                    <td data-label="时段">{{ m.schedule_json?.start ? `${m.schedule_json.start}-${m.schedule_json.end}` : '全天' }}</td>
+                    <td data-label="操作">
+                      <button type="button" class="btn btn-danger" @click="removeMember(m.person_uuid)">移出</button>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 5: OTA Releases & Rollout -->
+      <section v-if="activeTab === 'ota'">
+        <div class="grid-2" style="margin-bottom: 1rem">
+          <form class="card" @submit.prevent="submitOtaRelease">
+            <h2 style="margin-top: 0; font-size: 1.05rem">发布 OTA 升级包（自动 SHA-256 + Ed25519 签名）</h2>
+            <div class="field">
+              <label for="o-type">制品类型</label>
+              <select id="o-type" v-model="otaForm.artifact_type">
+                <option value="APP">主程序 (APP)</option>
+                <option value="MODEL">ONNX 模型包 (MODEL)</option>
+                <option value="CFG">配置包 (CFG)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="o-ver">版本号</label>
+              <input id="o-ver" v-model="otaForm.version" type="text" required placeholder="例如 0.3.0" />
+            </div>
+            <div class="field">
+              <label for="o-arch">目标架构</label>
+              <input id="o-arch" v-model="otaForm.arch" type="text" required />
+            </div>
+            <div class="field">
+              <label for="o-file">压缩包文件 (.tar.gz)</label>
+              <input id="o-file" type="file" accept=".tar.gz,.tgz" required @change="onOtaFileSelected" />
+            </div>
+            <button type="submit" class="btn btn-primary" :disabled="busy">上传并签名发布</button>
+          </form>
+
+          <form class="card" @submit.prevent="submitOtaRollout">
+            <h2 style="margin-top: 0; font-size: 1.05rem">灰度 / 批量下发升级任务</h2>
+            <div class="field">
+              <label for="o-rel">选择发布版本</label>
+              <select id="o-rel" v-model="selectedRolloutReleaseId" required>
+                <option v-for="r in otaReleases" :key="r.release_id" :value="r.release_id">
+                  [{{ r.artifact_type }}] v{{ r.version }} ({{ r.arch }})
+                </option>
+              </select>
+            </div>
+            <div class="field">
+              <label>勾选目标设备（建议先选 1~2 台金丝雀设备）</label>
+              <div style="display: flex; flex-direction: column; gap: 0.35rem; max-height: 160px; overflow: auto">
+                <label v-for="d in devices" :key="d.device_id" style="display: flex; gap: 0.45rem; align-items: center; color: var(--text)">
+                  <input type="checkbox" :value="d.device_id" v-model="selectedRolloutDeviceIds" />
+                  <span>{{ d.device_code }} ({{ d.building_name }} · {{ d.status }})</span>
+                </label>
+              </div>
+            </div>
+            <button type="submit" class="btn btn-primary" :disabled="busy">推送 OTA 指令</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <h2 id="ota-caption" style="margin-top: 0; font-size: 1.05rem">OTA 设备升级状态机追踪</h2>
+          <div tabindex="0" role="region" aria-labelledby="ota-caption" class="table-wrapper">
+            <table>
+              <thead>
+                <tr>
+                  <th>设备</th>
+                  <th>目标版本</th>
+                  <th>状态</th>
+                  <th>详情</th>
+                  <th>更新时间</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="t in otaTasks" :key="t.task_uuid">
+                  <th>{{ t.device_code }}</th>
+                  <td data-label="目标版本">[{{ t.artifact_type }}] v{{ t.version }}</td>
+                  <td data-label="状态">
+                    <span class="badge" :class="t.status === 'HEALTHY' ? 'badge-ok' : (t.status === 'ROLLED_BACK' || t.status === 'FAILED' ? 'badge-err' : 'badge-warn')">{{ t.status }}</span>
+                  </td>
+                  <td data-label="详情">{{ t.error_msg || '-' }}</td>
+                  <td data-label="更新时间">{{ fmtTime(t.updated_at) }}</td>
+                </tr>
+                <tr v-if="otaTasks.length === 0">
+                  <td colspan="5" style="color: var(--muted)">暂无升级任务</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Native Modal Dialog: Approve Pairing -->
+  <dialog ref="pairDialog" aria-labelledby="pair-dialog-title">
+    <h1 id="pair-dialog-title" style="font-size: 1.15rem; margin-top: 0">审批绑定门禁设备</h1>
+    <form @submit.prevent="submitApprovePairing">
+      <div class="field">
+        <label for="pair-code">配对码</label>
+        <input id="pair-code" v-model="pairForm.pairing_code" type="text" readonly />
+      </div>
+      <div class="field">
+        <label for="pair-dev-code">分配逻辑编号</label>
+        <input id="pair-dev-code" v-model="pairForm.device_code" type="text" required autofocus placeholder="例如 DORM-E3-IN-01" />
+      </div>
+      <div class="field">
+        <label for="pair-dev-name">点位备注名称</label>
+        <input id="pair-dev-name" v-model="pairForm.name" type="text" placeholder="例如 东3栋正门进门机" />
+      </div>
+      <div class="field">
+        <label for="pair-bldg">归属楼栋</label>
+        <select id="pair-bldg" v-model="pairForm.building_id" required>
+          <option v-for="b in buildings" :key="b.id" :value="b.id">{{ b.name }} ({{ b.code }})</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="pair-dir">通行方向</label>
+        <select id="pair-dir" v-model="pairForm.direction">
+          <option value="IN">进门 (IN)</option>
+          <option value="OUT">出门 (OUT)</option>
+          <option value="BOTH">双向 (BOTH)</option>
+        </select>
+      </div>
+      <div style="display: flex; justify-content: flex-end; gap: 0.5rem">
+        <button type="button" class="btn" @click="pairDialog?.close()">取消</button>
+        <button type="submit" class="btn btn-primary" :disabled="busy">确认绑定</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Native Modal Dialog: Confirm Person Delete -->
+  <dialog ref="confirmDeleteDialog" aria-labelledby="del-dialog-title" @close="handleConfirmDeleteClose">
+    <h1 id="del-dialog-title" style="font-size: 1.15rem; margin-top: 0">确认注销人员？</h1>
+    <p style="color: var(--muted); font-size: 0.9rem">
+      注销 <strong>{{ pendingDeletePerson?.name }}</strong> 后，中心将写入软删除墓碑并通知所有关联门禁移除该人脸特征。
+    </p>
+    <form method="dialog" style="display: flex; justify-content: flex-end; gap: 0.5rem">
+      <button value="delete" class="btn btn-danger">确认注销</button>
+      <button value="cancel" class="btn" autofocus>取消</button>
+    </form>
+  </dialog>
+</template>

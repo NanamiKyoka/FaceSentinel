@@ -45,6 +45,10 @@ func main() {
 	personSvc := service.NewPersonService(pool, extClient, mqttClient, cfg.StorageDir)
 	syncSvc := service.NewSyncService(pool)
 	auditSvc := service.NewAuditService(pool, cfg.StorageDir)
+	otaSvc, err := service.NewOtaService(pool, mqttClient, cfg.StorageDir)
+	if err != nil {
+		log.Fatalf("ota service init failed: %v", err)
+	}
 
 	router := httptransport.NewRouter(
 		pool,
@@ -56,6 +60,8 @@ func main() {
 		personSvc,
 		syncSvc,
 		auditSvc,
+		otaSvc,
+		cfg.StorageDir,
 	)
 
 	srv := &http.Server{

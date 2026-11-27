@@ -44,6 +44,30 @@ type AccessGroup struct {
 	CreatedAt           time.Time       `json:"created_at"`
 }
 
+type GroupTargetView struct {
+	ID         uuid.UUID  `json:"id"`
+	TargetType string     `json:"target_type"`
+	TargetID   *uuid.UUID `json:"target_id,omitempty"`
+	TargetName string     `json:"target_name"`
+}
+
+type GroupMemberView struct {
+	PersonUUID   uuid.UUID       `json:"person_uuid"`
+	PersonNo     string          `json:"person_no"`
+	Name         string          `json:"name"`
+	Gender       string          `json:"gender"`
+	PersonType   string          `json:"person_type"`
+	ValidFrom    int64           `json:"valid_from"`
+	ValidTo      int64           `json:"valid_to"`
+	ScheduleJSON json.RawMessage `json:"schedule_json"`
+}
+
+type AccessGroupDetails struct {
+	Group   AccessGroup       `json:"group"`
+	Targets []GroupTargetView `json:"targets"`
+	Members []GroupMemberView `json:"members"`
+}
+
 type EnrollInput struct {
 	PersonNo       string
 	Name           string
@@ -425,6 +449,92 @@ func (s *PersonService) RemoveGroupMember(ctx context.Context, groupID, personUU
 	}
 	s.notifyScopes(scopes, latestSeq, "GROUP_MEMBER_REMOVE")
 	return nil
+}
+
+func (s *PersonService) GetPersonPhotoPath(ctx context.Context, personUUID uuid.UUID) (string, error) {
+	var relPath string
+	err := s.pool.QueryRow(ctx,
+		`SELECT source_photo_path FROM face_embeddings
+		 WHERE person_uuid = $1 AND is_deleted = FALSE AND source_photo_path <> ''
+		 ORDER BY created_at DESC LIMIT 1`,
+		personUUID,
+	).Scan(&relPath)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(s.storageDir, relPath), nil
+}
+
+func (s *PersonService) GetGroupDetails(ctx context.Context, groupID uuid.UUID) (*AccessGroupDetails, error) {
+	var g AccessGroup
+	err := s.pool.QueryRow(ctx,
+		`SELECT g.group_id, g.name, g.scope_type, g.default_schedule_json, g.created_at,
+		        (SELECT COUNT(*) FROM group_members gm WHERE gm.group_id = g.group_id)
+		 FROM access_groups g WHERE g.group_id = $1`,
+		groupID,
+	).Scan(&g.GroupID, &g.Name, &g.ScopeType, &g.DefaultScheduleJSON, &g.CreatedAt, &g.MemberCount)
+	if err != nil {
+		return nil, err
+	}
+
+	tRows, err := s.pool.Query(ctx,
+		`SELECT gd.id, gd.target_type, gd.target_id,
+		        COALESCE(b.name, z.name, d.device_code, '全校通用')
+		 FROM group_devices gd
+		 LEFT JOIN buildings b ON gd.target_type = 'BUILDING' AND b.id = gd.target_id
+		 LEFT JOIN zones z ON gd.target_type = 'ZONE' AND z.id = gd.target_id
+		 LEFT JOIN devices d ON gd.target_type = 'DEVICE' AND d.device_id = gd.target_id
+		 WHERE gd.group_id = $1`,
+		groupID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer tRows.Close()
+
+	targets := make([]GroupTargetView, 0)
+	for tRows.Next() {
+		var tv GroupTargetView
+		if err := tRows.Scan(&tv.ID, &tv.TargetType, &tv.TargetID, &tv.TargetName); err != nil {
+			return nil, err
+		}
+		targets = append(targets, tv)
+	}
+	tRows.Close()
+
+	mRows, err := s.pool.Query(ctx,
+		`SELECT p.person_uuid, p.person_no, p.name, p.gender, p.person_type,
+		        EXTRACT(EPOCH FROM gm.valid_from)::BIGINT,
+		        EXTRACT(EPOCH FROM gm.valid_to)::BIGINT,
+		        COALESCE(gm.schedule_json, '{}'::jsonb)
+		 FROM group_members gm
+		 INNER JOIN persons p ON p.person_uuid = gm.person_uuid
+		 WHERE gm.group_id = $1 AND p.is_deleted = FALSE
+		 ORDER BY p.person_no ASC`,
+		groupID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer mRows.Close()
+
+	members := make([]GroupMemberView, 0)
+	for mRows.Next() {
+		var mv GroupMemberView
+		if err := mRows.Scan(&mv.PersonUUID, &mv.PersonNo, &mv.Name, &mv.Gender, &mv.PersonType, &mv.ValidFrom, &mv.ValidTo, &mv.ScheduleJSON); err != nil {
+			return nil, err
+		}
+		members = append(members, mv)
+	}
+	if err := mRows.Err(); err != nil {
+		return nil, err
+	}
+
+	return &AccessGroupDetails{
+		Group:   g,
+		Targets: targets,
+		Members: members,
+	}, nil
 }
 
 func (s *PersonService) validateGenderPolicy(ctx context.Context, tx pgx.Tx, gender string, homeBuildingID *uuid.UUID, groupID *uuid.UUID) error {

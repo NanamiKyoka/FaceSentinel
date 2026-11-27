@@ -4,7 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -12,6 +15,7 @@ import (
 	"facesentinel/hub/internal/extractor"
 	"facesentinel/hub/internal/mqtt"
 	"facesentinel/hub/internal/service"
+	"facesentinel/hub/webui"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -20,15 +24,17 @@ import (
 )
 
 type Server struct {
-	pool      *pgxpool.Pool
-	mqtt      *mqtt.Client
-	extractor *extractor.Client
-	auth      *service.AuthService
-	space     *service.SpaceService
-	device    *service.DeviceService
-	person    *service.PersonService
-	sync      *service.SyncService
-	audit     *service.AuditService
+	pool       *pgxpool.Pool
+	mqtt       *mqtt.Client
+	extractor  *extractor.Client
+	auth       *service.AuthService
+	space      *service.SpaceService
+	device     *service.DeviceService
+	person     *service.PersonService
+	sync       *service.SyncService
+	audit      *service.AuditService
+	ota        *service.OtaService
+	storageDir string
 }
 
 func NewRouter(
@@ -41,17 +47,21 @@ func NewRouter(
 	personSvc *service.PersonService,
 	syncSvc *service.SyncService,
 	auditSvc *service.AuditService,
+	otaSvc *service.OtaService,
+	storageDir string,
 ) *gin.Engine {
 	s := &Server{
-		pool:      pool,
-		mqtt:      mqttClient,
-		extractor: extClient,
-		auth:      authSvc,
-		space:     spaceSvc,
-		device:    deviceSvc,
-		person:    personSvc,
-		sync:      syncSvc,
-		audit:     auditSvc,
+		pool:       pool,
+		mqtt:       mqttClient,
+		extractor:  extClient,
+		auth:       authSvc,
+		space:      spaceSvc,
+		device:     deviceSvc,
+		person:     personSvc,
+		sync:       syncSvc,
+		audit:      auditSvc,
+		ota:        otaSvc,
+		storageDir: storageDir,
 	}
 
 	r := gin.New()
@@ -76,11 +86,15 @@ func NewRouter(
 		edgeAuth.POST("/logs/batch", s.handleLogsBatch)
 		edgeAuth.POST("/snapshots/:log_uuid", s.handleSnapshotUpload)
 		edgeAuth.POST("/alerts/batch", s.handleAlertsBatch)
+		edgeAuth.GET("/ota/manifest/:release_id", s.handleEdgeOtaManifest)
+		edgeAuth.GET("/ota/files/:release_id", s.handleEdgeOtaFile)
+		edgeAuth.POST("/ota/report", s.handleEdgeOtaReport)
 	}
 
 	admin := v1.Group("/admin")
 	admin.Use(s.adminAuthMiddleware())
 	{
+		admin.GET("/overview", s.handleOverview)
 		admin.GET("/zones", s.handleListZones)
 		admin.POST("/zones", s.handleCreateZone)
 		admin.GET("/buildings", s.handleListBuildings)
@@ -94,14 +108,49 @@ func NewRouter(
 		admin.GET("/persons", s.handleListPersons)
 		admin.POST("/persons/enroll", s.handleEnrollPerson)
 		admin.DELETE("/persons/:person_uuid", s.handleDeletePerson)
+		admin.GET("/persons/:person_uuid/photo", s.handlePersonPhoto)
 
 		admin.GET("/groups", s.handleListGroups)
 		admin.POST("/groups", s.handleCreateGroup)
+		admin.GET("/groups/:group_id/details", s.handleGroupDetails)
 		admin.POST("/groups/:group_id/targets", s.handleBindGroupTarget)
 		admin.POST("/groups/:group_id/members", s.handleAddGroupMember)
 		admin.DELETE("/groups/:group_id/members/:person_uuid", s.handleRemoveGroupMember)
 
 		admin.GET("/logs", s.handleListLogs)
+		admin.GET("/alerts", s.handleListAlerts)
+		admin.POST("/alerts/:alert_uuid/resolve", s.handleResolveAlert)
+		admin.GET("/snapshots/*filepath", s.handleAdminSnapshot)
+
+		admin.GET("/ota/releases", s.handleListOtaReleases)
+		admin.POST("/ota/releases", s.handleCreateOtaRelease)
+		admin.POST("/ota/releases/:release_id/rollout", s.handleRolloutOta)
+		admin.GET("/ota/tasks", s.handleListOtaTasks)
+	}
+
+	if distFS, err := webui.DistFS(); err == nil {
+		httpFS := http.FS(distFS)
+		fileServer := http.FileServer(httpFS)
+		r.NoRoute(func(c *gin.Context) {
+			if strings.HasPrefix(c.Request.URL.Path, "/api/") {
+				c.JSON(http.StatusNotFound, gin.H{"detail": "not found"})
+				return
+			}
+			cleanPath := strings.TrimPrefix(filepath.ToSlash(filepath.Clean("/"+c.Request.URL.Path)), "/")
+			if cleanPath != "" {
+				if f, err := distFS.Open(cleanPath); err == nil {
+					_ = f.Close()
+					fileServer.ServeHTTP(c.Writer, c.Request)
+					return
+				}
+			}
+			indexBytes, err := fs.ReadFile(distFS, "index.html")
+			if err != nil {
+				c.String(http.StatusNotFound, "Web UI not built")
+				return
+			}
+			c.Data(http.StatusOK, "text/html; charset=utf-8", indexBytes)
+		})
 	}
 
 	return r
@@ -140,6 +189,9 @@ func (s *Server) edgeAuthMiddleware() gin.HandlerFunc {
 func (s *Server) adminAuthMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		token := extractBearer(c.GetHeader("Authorization"))
+		if token == "" {
+			token = strings.TrimSpace(c.Query("token"))
+		}
 		if token == "" {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"detail": "missing bearer token"})
 			return
@@ -195,6 +247,15 @@ func (s *Server) handleAdminLogin(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"access_token": token, "token_type": "Bearer"})
+}
+
+func (s *Server) handleOverview(c *gin.Context) {
+	st, err := s.audit.GetOverview(c.Request.Context())
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"detail": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, st)
 }
 
 func (s *Server) handlePairRequest(c *gin.Context) {
@@ -476,6 +537,24 @@ func (s *Server) handleDeletePerson(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"deleted": personUUID})
 }
 
+func (s *Server) handlePersonPhoto(c *gin.Context) {
+	personUUID, err := uuid.Parse(c.Param("person_uuid"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"detail": "invalid person_uuid"})
+		return
+	}
+	p, err := s.person.GetPersonPhotoPath(c.Request.Context(), personUUID)
+	if err != nil {
+		c.Status(http.StatusNotFound)
+		return
+	}
+	if _, err := os.Stat(p); err != nil {
+		c.Status(http.StatusNotFound)
+		return
+	}
+	c.File(p)
+}
+
 func (s *Server) handleListGroups(c *gin.Context) {
 	list, err := s.person.ListAccessGroups(c.Request.Context())
 	if err != nil {
@@ -501,6 +580,24 @@ func (s *Server) handleCreateGroup(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusCreated, g)
+}
+
+func (s *Server) handleGroupDetails(c *gin.Context) {
+	groupID, err := uuid.Parse(c.Param("group_id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"detail": "invalid group_id"})
+		return
+	}
+	details, err := s.person.GetGroupDetails(c.Request.Context(), groupID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		c.JSON(http.StatusNotFound, gin.H{"detail": "group not found"})
+		return
+	}
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"detail": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, details)
 }
 
 func (s *Server) handleBindGroupTarget(c *gin.Context) {
@@ -685,4 +782,177 @@ func (s *Server) handleListLogs(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, list)
+}
+
+func (s *Server) handleListAlerts(c *gin.Context) {
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "100"))
+	list, err := s.audit.ListAlerts(c.Request.Context(), limit)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"detail": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, list)
+}
+
+func (s *Server) handleResolveAlert(c *gin.Context) {
+	alertUUID, err := uuid.Parse(c.Param("alert_uuid"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"detail": "invalid alert_uuid"})
+		return
+	}
+	if err := s.audit.ResolveAlert(c.Request.Context(), alertUUID); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"detail": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"resolved": true})
+}
+
+func (s *Server) handleAdminSnapshot(c *gin.Context) {
+	rel := strings.TrimPrefix(filepath.Clean("/"+c.Param("filepath")), string(filepath.Separator))
+	abs := filepath.Join(s.storageDir, rel)
+	base, _ := filepath.Abs(s.storageDir)
+	target, _ := filepath.Abs(abs)
+	if !strings.HasPrefix(target, base) {
+		c.Status(http.StatusForbidden)
+		return
+	}
+	if _, err := os.Stat(target); err != nil {
+		c.Status(http.StatusNotFound)
+		return
+	}
+	c.File(target)
+}
+
+func (s *Server) handleListOtaReleases(c *gin.Context) {
+	list, err := s.ota.ListReleases(c.Request.Context())
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"detail": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, list)
+}
+
+func (s *Server) handleCreateOtaRelease(c *gin.Context) {
+	version := strings.TrimSpace(c.PostForm("version"))
+	if version == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"detail": "version is required"})
+		return
+	}
+	fh, err := c.FormFile("file")
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"detail": "artifact file is required"})
+		return
+	}
+	f, err := fh.Open()
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"detail": err.Error()})
+		return
+	}
+	defer f.Close()
+	data, err := io.ReadAll(f)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"detail": err.Error()})
+		return
+	}
+	rel, err := s.ota.CreateRelease(
+		c.Request.Context(),
+		strings.TrimSpace(c.PostForm("artifact_type")),
+		version,
+		strings.TrimSpace(c.PostForm("arch")),
+		strings.TrimSpace(c.PostForm("min_compatible_version")),
+		data,
+	)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"detail": err.Error()})
+		return
+	}
+	c.JSON(http.StatusCreated, rel)
+}
+
+func (s *Server) handleRolloutOta(c *gin.Context) {
+	releaseID, err := uuid.Parse(c.Param("release_id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"detail": "invalid release_id"})
+		return
+	}
+	var req struct {
+		DeviceIDs []uuid.UUID `json:"device_ids" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"detail": err.Error()})
+		return
+	}
+	tasks, err := s.ota.Rollout(c.Request.Context(), releaseID, req.DeviceIDs)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"detail": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, tasks)
+}
+
+func (s *Server) handleListOtaTasks(c *gin.Context) {
+	list, err := s.ota.ListTasks(c.Request.Context())
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"detail": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, list)
+}
+
+func (s *Server) handleEdgeOtaManifest(c *gin.Context) {
+	releaseID, err := uuid.Parse(c.Param("release_id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"detail": "invalid release_id"})
+		return
+	}
+	var taskUUID *uuid.UUID
+	if raw := c.Query("task_uuid"); raw != "" {
+		if id, err := uuid.Parse(raw); err == nil {
+			taskUUID = &id
+		}
+	}
+	m, err := s.ota.GetManifest(c.Request.Context(), releaseID, taskUUID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		c.JSON(http.StatusNotFound, gin.H{"detail": "release not found"})
+		return
+	}
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"detail": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, m)
+}
+
+func (s *Server) handleEdgeOtaFile(c *gin.Context) {
+	releaseID, err := uuid.Parse(c.Param("release_id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"detail": "invalid release_id"})
+		return
+	}
+	filePath, err := s.ota.GetArtifactPath(c.Request.Context(), releaseID)
+	if err != nil {
+		c.Status(http.StatusNotFound)
+		return
+	}
+	c.File(filePath)
+}
+
+func (s *Server) handleEdgeOtaReport(c *gin.Context) {
+	auth := c.MustGet("deviceAuth").(service.DeviceAuth)
+	var req struct {
+		TaskUUID  uuid.UUID `json:"task_uuid" binding:"required"`
+		ReleaseID uuid.UUID `json:"release_id"`
+		Status    string    `json:"status" binding:"required"`
+		ToVersion string    `json:"to_version"`
+		ErrorMsg  string    `json:"error_msg"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"detail": err.Error()})
+		return
+	}
+	if err := s.ota.ReportStatus(c.Request.Context(), auth, req.TaskUUID, req.ReleaseID, req.Status, req.ToVersion, req.ErrorMsg); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"detail": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"recorded": true})
 }

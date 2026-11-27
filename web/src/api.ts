@@ -1,0 +1,251 @@
+export interface OverviewStats {
+  total_devices: number
+  online_devices: number
+  pending_pairings: number
+  total_persons: number
+  today_pass_count: number
+  today_spoof_count: number
+  unresolved_alerts: number
+  latest_sync_seq: number
+}
+
+export interface Zone {
+  id: string
+  code: string
+  name: string
+  description: string
+}
+
+export interface Building {
+  id: string
+  zone_id: string
+  zone_name: string
+  code: string
+  name: string
+  floors: number
+  gender_policy: 'M' | 'F' | 'MIX'
+}
+
+export interface PendingPairing {
+  hw_uid: string
+  pairing_code: string
+  ip_address: string
+  app_version: string
+  expires_at: string
+}
+
+export interface DeviceItem {
+  device_id: string
+  hw_uid: string
+  device_code: string
+  name: string
+  building_id: string
+  building_name: string
+  direction: string
+  status: string
+  last_sync_seq: number
+  app_version: string
+  cpu_temp_c: number | null
+  last_ip: string
+  last_heartbeat_at: string | null
+}
+
+export interface PersonItem {
+  person_uuid: string
+  person_no: string
+  name: string
+  gender: 'M' | 'F' | 'U'
+  phone_masked: string
+  department: string
+  person_type: string
+  home_building_id?: string
+  room_no: string
+  status: string
+  embedding_count: number
+  updated_at: string
+}
+
+export interface AccessGroup {
+  group_id: string
+  name: string
+  scope_type: string
+  member_count: number
+}
+
+export interface GroupDetails {
+  group: AccessGroup
+  targets: Array<{ id: string; target_type: string; target_id?: string; target_name: string }>
+  members: Array<{
+    person_uuid: string
+    person_no: string
+    name: string
+    gender: string
+    person_type: string
+    valid_from: number
+    valid_to: number
+    schedule_json: Record<string, string>
+  }>
+}
+
+export interface AccessLogItem {
+  log_uuid: string
+  device_code: string
+  building_name: string
+  person_name: string
+  direction: string
+  event_type: string
+  liveness_status: string
+  liveness_score: number
+  similarity_score: number
+  snapshot_path: string
+  occurred_at: string
+}
+
+export interface AlertItem {
+  alert_uuid: string
+  device_code: string
+  building_name: string
+  alert_type: string
+  severity: string
+  detail_json: Record<string, unknown>
+  resolved: boolean
+  occurred_at: string
+}
+
+export interface OtaRelease {
+  release_id: string
+  artifact_type: string
+  version: string
+  arch: string
+  size_bytes: number
+  sha256: string
+  ed25519_sig: string
+  created_at: string
+}
+
+export interface OtaTask {
+  task_uuid: string
+  release_id: string
+  version: string
+  artifact_type: string
+  device_id: string
+  device_code: string
+  status: string
+  error_msg: string
+  updated_at: string
+}
+
+const TOKEN_KEY = 'facesentinel_admin_token'
+
+export function getToken(): string {
+  return localStorage.getItem(TOKEN_KEY) ?? ''
+}
+
+export function setToken(token: string) {
+  if (token) {
+    localStorage.setItem(TOKEN_KEY, token)
+  } else {
+    localStorage.removeItem(TOKEN_KEY)
+  }
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers)
+  const token = getToken()
+  if (token) {
+    headers.set('Authorization', `Bearer ${token}`)
+  }
+  const resp = await fetch(`/api/v1${path}`, { ...init, headers })
+  const text = await resp.text()
+  const data = text ? JSON.parse(text) : {}
+  if (!resp.ok) {
+    if (resp.status === 401 && path !== '/admin/login') {
+      setToken('')
+    }
+    throw new Error(data.detail || `请求失败 (${resp.status})`)
+  }
+  return data as T
+}
+
+export const api = {
+  login: (username: string, password: string) =>
+    request<{ access_token: string }>('/admin/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password }),
+    }),
+  overview: () => request<OverviewStats>('/admin/overview'),
+  zones: () => request<Zone[]>('/admin/zones'),
+  createZone: (body: { code: string; name: string; description: string }) =>
+    request<Zone>('/admin/zones', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+  buildings: () => request<Building[]>('/admin/buildings'),
+  createBuilding: (body: { zone_id: string; code: string; name: string; floors: number; gender_policy: string }) =>
+    request<Building>('/admin/buildings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+  devices: () => request<DeviceItem[]>('/admin/devices'),
+  pendingPairings: () => request<PendingPairing[]>('/admin/devices/pairing'),
+  approvePairing: (body: { pairing_code: string; device_code: string; name: string; building_id: string; direction: string }) =>
+    request<DeviceItem>('/admin/devices/pair/approve', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+  sendCommand: (deviceId: string, action: string, params: Record<string, unknown> = {}) =>
+    request<{ dispatched: boolean }>(`/admin/devices/${deviceId}/command`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, params, ttl_sec: 30 }),
+    }),
+  persons: () => request<PersonItem[]>('/admin/persons?limit=200'),
+  enrollPerson: (form: FormData) =>
+    request<PersonItem>('/admin/persons/enroll', { method: 'POST', body: form }),
+  deletePerson: (personUuid: string) =>
+    request<{ deleted: string }>(`/admin/persons/${personUuid}`, { method: 'DELETE' }),
+  personPhotoUrl: (personUuid: string) =>
+    `/api/v1/admin/persons/${personUuid}/photo?token=${encodeURIComponent(getToken())}`,
+  groups: () => request<AccessGroup[]>('/admin/groups'),
+  createGroup: (body: { name: string; scope_type: string }) =>
+    request<AccessGroup>('/admin/groups', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+  groupDetails: (groupId: string) => request<GroupDetails>(`/admin/groups/${groupId}/details`),
+  bindGroupTarget: (groupId: string, target_type: string, target_id?: string) =>
+    request<{ bound: boolean }>(`/admin/groups/${groupId}/targets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ target_type, target_id: target_id || null }),
+    }),
+  addGroupMember: (groupId: string, body: { person_uuid: string; valid_from?: number; valid_to?: number; schedule_json?: Record<string, string> }) =>
+    request<{ added: boolean }>(`/admin/groups/${groupId}/members`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+  removeGroupMember: (groupId: string, personUuid: string) =>
+    request<{ removed: boolean }>(`/admin/groups/${groupId}/members/${personUuid}`, { method: 'DELETE' }),
+  logs: () => request<AccessLogItem[]>('/admin/logs?limit=100'),
+  alerts: () => request<AlertItem[]>('/admin/alerts?limit=100'),
+  resolveAlert: (alertUuid: string) =>
+    request<{ resolved: boolean }>(`/admin/alerts/${alertUuid}/resolve`, { method: 'POST' }),
+  snapshotUrl: (relPath: string) =>
+    `/api/v1/admin/snapshots/${relPath}?token=${encodeURIComponent(getToken())}`,
+  otaReleases: () => request<OtaRelease[]>('/admin/ota/releases'),
+  createOtaRelease: (form: FormData) =>
+    request<OtaRelease>('/admin/ota/releases', { method: 'POST', body: form }),
+  rolloutOta: (releaseId: string, device_ids: string[]) =>
+    request<OtaTask[]>(`/admin/ota/releases/${releaseId}/rollout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ device_ids }),
+    }),
+  otaTasks: () => request<OtaTask[]>('/admin/ota/tasks'),
+}
