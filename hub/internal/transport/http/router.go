@@ -87,6 +87,7 @@ func NewRouter(
 		admin.POST("/buildings", s.handleCreateBuilding)
 
 		admin.GET("/devices", s.handleListDevices)
+		admin.GET("/devices/pairing", s.handleListPendingPairings)
 		admin.POST("/devices/pair/approve", s.handleApprovePairing)
 		admin.POST("/devices/:device_id/command", s.handleDeviceCommand)
 
@@ -263,6 +264,15 @@ func (s *Server) handleApprovePairing(c *gin.Context) {
 
 func (s *Server) handleListDevices(c *gin.Context) {
 	list, err := s.device.ListDevices(c.Request.Context())
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"detail": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, list)
+}
+
+func (s *Server) handleListPendingPairings(c *gin.Context) {
+	list, err := s.device.ListPendingPairings(c.Request.Context())
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"detail": err.Error()})
 		return

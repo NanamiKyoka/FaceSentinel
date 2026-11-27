@@ -471,7 +471,12 @@ FaceEngine::AnalysisResult FaceEngine::analyzeFrame(const cv::Mat &frameBgr,
                 }
                 if (bestIdx >= 0 && bestScore >= matchThreshold) {
                     res.matchedPersonId = candidates[bestIdx].personId;
+                    res.matchedPersonUuid = candidates[bestIdx].personUuid;
                     res.matchedName = candidates[bestIdx].name;
+                    res.matchedPersonType = candidates[bestIdx].personType;
+                    res.matchedValidFrom = candidates[bestIdx].validFrom;
+                    res.matchedValidTo = candidates[bestIdx].validTo;
+                    res.matchedScheduleJson = candidates[bestIdx].scheduleJson;
                     res.similarity = static_cast<float>(bestScore);
                 } else if (bestIdx >= 0 && bestScore > 0.0) {
                     res.similarity = static_cast<float>(bestScore);

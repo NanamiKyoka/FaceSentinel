@@ -51,9 +51,14 @@ public:
 
     struct StoredFace {
         int personId = 0;
+        QString personUuid;
         QString name;
         QString employeeCode;
         QString department;
+        QString personType;
+        qint64 validFrom = 0;
+        qint64 validTo = 0;
+        QString scheduleJson;
         cv::Mat feature;
     };
 
@@ -67,7 +72,12 @@ public:
         LivenessResult liveness;
         cv::Mat feature;
         int matchedPersonId = 0;
+        QString matchedPersonUuid;
         QString matchedName;
+        QString matchedPersonType;
+        qint64 matchedValidFrom = 0;
+        qint64 matchedValidTo = 0;
+        QString matchedScheduleJson;
         float similarity = 0.0f;
         double elapsedMs = 0.0;
     };

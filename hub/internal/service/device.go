@@ -58,6 +58,15 @@ type PairingSession struct {
 	ExpiresAt   time.Time `json:"expires_at"`
 }
 
+type PendingPairingView struct {
+	HwUID       string    `json:"hw_uid"`
+	PairingCode string    `json:"pairing_code"`
+	IPAddress   string    `json:"ip_address"`
+	AppVersion  string    `json:"app_version"`
+	ExpiresAt   time.Time `json:"expires_at"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
 type PairingStatus struct {
 	Status      string              `json:"status"`
 	Credentials *DeviceCredentials  `json:"credentials,omitempty"`
@@ -275,6 +284,29 @@ func (s *DeviceService) GetDevice(ctx context.Context, deviceID uuid.UUID) (*Dev
 		return nil, err
 	}
 	return &d, nil
+}
+
+func (s *DeviceService) ListPendingPairings(ctx context.Context) ([]PendingPairingView, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT hw_uid, pairing_code, ip_address, app_version, expires_at, created_at
+		 FROM device_pairing_sessions
+		 WHERE status = 'PENDING' AND expires_at > NOW()
+		 ORDER BY created_at DESC`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]PendingPairingView, 0)
+	for rows.Next() {
+		var item PendingPairingView
+		if err := rows.Scan(&item.HwUID, &item.PairingCode, &item.IPAddress, &item.AppVersion, &item.ExpiresAt, &item.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
 }
 
 func (s *DeviceService) ListDevices(ctx context.Context) ([]Device, error) {
