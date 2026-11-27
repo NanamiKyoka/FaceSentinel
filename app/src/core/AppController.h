@@ -7,11 +7,14 @@
 #include <QVariantList>
 #include <QtQmlIntegration/qqmlintegration.h>
 
+#include "core/DeviceIdentity.h"
 #include "core/SystemMonitor.h"
 #include "engine/CameraWorker.h"
 #include "engine/FaceEngine.h"
+#include "hardware/DoorController.h"
 #include "server/WebServer.h"
 #include "storage/DatabaseManager.h"
+#include "sync/EdgeSyncManager.h"
 
 class AppController : public QObject
 {
@@ -29,6 +32,7 @@ class AppController : public QObject
     Q_PROPERTY(int personCount READ personCount NOTIFY dataChanged)
     Q_PROPERTY(int todayAccessCount READ todayAccessCount NOTIFY dataChanged)
     Q_PROPERTY(int spoofBlockedCount READ spoofBlockedCount NOTIFY dataChanged)
+    Q_PROPERTY(int pendingOutboxCount READ pendingOutboxCount NOTIFY dataChanged)
 
     Q_PROPERTY(bool detectorReady READ detectorReady NOTIFY stateChanged)
     Q_PROPERTY(bool livenessReady READ livenessReady NOTIFY stateChanged)
@@ -43,6 +47,26 @@ class AppController : public QObject
     Q_PROPERTY(bool webServerRunning READ webServerRunning NOTIFY stateChanged)
     Q_PROPERTY(QString webDashboardUrl READ webDashboardUrl NOTIFY stateChanged)
 
+    Q_PROPERTY(bool paired READ paired NOTIFY syncStateChanged)
+    Q_PROPERTY(bool hubOnline READ hubOnline NOTIFY syncStateChanged)
+    Q_PROPERTY(bool mqttConnected READ mqttConnected NOTIFY syncStateChanged)
+    Q_PROPERTY(QString hwUid READ hwUid CONSTANT)
+    Q_PROPERTY(QString instanceId READ instanceId CONSTANT)
+    Q_PROPERTY(QString deviceCode READ deviceCode NOTIFY syncStateChanged)
+    Q_PROPERTY(QString deviceDirection READ deviceDirection NOTIFY syncStateChanged)
+    Q_PROPERTY(QString pairingCode READ pairingCode NOTIFY syncStateChanged)
+    Q_PROPERTY(QString syncStatusText READ syncStatusText NOTIFY syncStateChanged)
+    Q_PROPERTY(qint64 lastSyncSeq READ lastSyncSeq NOTIFY syncStateChanged)
+    Q_PROPERTY(QString hubUrl READ hubUrl WRITE setHubUrl NOTIFY syncStateChanged)
+    Q_PROPERTY(QString mqttBroker READ mqttBroker WRITE setMqttBroker NOTIFY syncStateChanged)
+
+    Q_PROPERTY(bool doorUnlocked READ doorUnlocked NOTIFY doorStateChanged)
+    Q_PROPERTY(bool doorOpen READ doorOpen NOTIFY doorStateChanged)
+    Q_PROPERTY(bool doorAlarmActive READ doorAlarmActive NOTIFY doorStateChanged)
+    Q_PROPERTY(QString doorStatusText READ doorStatusText NOTIFY doorStateChanged)
+    Q_PROPERTY(QString doorLastReason READ doorLastReason NOTIFY doorStateChanged)
+    Q_PROPERTY(bool hardwareGpioMode READ hardwareGpioMode CONSTANT)
+
     Q_PROPERTY(bool faceDetected READ faceDetected NOTIFY analysisUpdated)
     Q_PROPERTY(double faceNormX READ faceNormX NOTIFY analysisUpdated)
     Q_PROPERTY(double faceNormY READ faceNormY NOTIFY analysisUpdated)
@@ -54,8 +78,6 @@ class AppController : public QObject
     Q_PROPERTY(QString liveMatchedName READ liveMatchedName NOTIFY analysisUpdated)
     Q_PROPERTY(double liveSimilarity READ liveSimilarity NOTIFY analysisUpdated)
     Q_PROPERTY(double latestInferenceMs READ latestInferenceMs NOTIFY analysisUpdated)
-
-    Q_PROPERTY(QString lastEnrollMessage READ lastEnrollMessage NOTIFY enrollMessageChanged)
 
     Q_PROPERTY(QVariantList personsList READ personsList NOTIFY dataChanged)
     Q_PROPERTY(QVariantList recentLogs READ recentLogs NOTIFY dataChanged)
@@ -74,6 +96,7 @@ public:
     int personCount() const;
     int todayAccessCount() const;
     int spoofBlockedCount() const;
+    int pendingOutboxCount() const;
 
     bool detectorReady() const;
     bool livenessReady() const;
@@ -90,6 +113,28 @@ public:
     bool webServerRunning() const;
     QString webDashboardUrl() const;
 
+    bool paired() const;
+    bool hubOnline() const;
+    bool mqttConnected() const;
+    QString hwUid() const;
+    QString instanceId() const;
+    QString deviceCode() const;
+    QString deviceDirection() const;
+    QString pairingCode() const;
+    QString syncStatusText() const;
+    qint64 lastSyncSeq() const;
+    QString hubUrl() const;
+    void setHubUrl(const QString &url);
+    QString mqttBroker() const;
+    void setMqttBroker(const QString &broker);
+
+    bool doorUnlocked() const;
+    bool doorOpen() const;
+    bool doorAlarmActive() const;
+    QString doorStatusText() const;
+    QString doorLastReason() const;
+    bool hardwareGpioMode() const;
+
     bool faceDetected() const;
     double faceNormX() const;
     double faceNormY() const;
@@ -101,7 +146,6 @@ public:
     QString liveMatchedName() const;
     double liveSimilarity() const;
     double latestInferenceMs() const;
-    QString lastEnrollMessage() const;
 
     QVariantList personsList() const;
     QVariantList recentLogs() const;
@@ -109,13 +153,13 @@ public:
     Q_INVOKABLE void refreshDashboard();
     Q_INVOKABLE void toggleCamera();
     Q_INVOKABLE void reloadModels();
-    Q_INVOKABLE bool enrollPerson(const QString &name,
-                                  const QString &employeeCode,
-                                  const QString &department);
-    Q_INVOKABLE bool enrollPersonWithFace(const QString &name,
-                                          const QString &employeeCode,
-                                          const QString &department);
-    Q_INVOKABLE bool removePerson(int personId);
+    Q_INVOKABLE void syncNow();
+    Q_INVOKABLE void flushOutboxNow();
+    Q_INVOKABLE void requestPairing();
+    Q_INVOKABLE void unpairAndReset();
+    Q_INVOKABLE void simulateDoorOpen(bool open);
+    Q_INVOKABLE void triggerExitButton();
+    Q_INVOKABLE void remoteTestUnlock();
 
 public slots:
     void shutdown();
@@ -126,9 +170,10 @@ signals:
     void dataChanged();
     void cameraStateChanged();
     void settingsChanged();
+    void syncStateChanged();
+    void doorStateChanged();
     void frameAvailable(const QImage &frame);
     void analysisUpdated();
-    void enrollMessageChanged();
 
 private slots:
     void onCameraAnalysisReady(bool faceFound,
@@ -144,19 +189,27 @@ private slots:
                                double screenScore,
                                double livenessScore,
                                int matchedPersonId,
+                               const QString &matchedPersonUuid,
                                const QString &matchedName,
+                               qint64 matchedValidFrom,
+                               qint64 matchedValidTo,
+                               const QString &matchedScheduleJson,
                                double similarity,
                                double elapsedMs);
 
 private:
     void syncEngineEmbeddings();
-    void setEnrollMessage(const QString &msg);
     void resetLivenessTracker();
+    bool isWithinSchedule(const QString &scheduleJson, qint64 nowSec) const;
+    QString saveSnapshotIfPossible(const QString &prefix);
 
+    DeviceIdentity m_identity;
     SystemMonitor m_monitor;
     DatabaseManager m_database;
     FaceEngine m_engine;
     CameraWorker m_camera;
+    DoorController m_door;
+    EdgeSyncManager m_sync;
     WebServer m_webServer;
 
     bool m_cameraActive = false;
@@ -174,10 +227,10 @@ private:
     QString m_liveMatchedName;
     double m_liveSimilarity = 0.0;
     double m_latestInferenceMs = 0.0;
-    QString m_lastEnrollMessage;
 
     QElapsedTimer m_logCooldownTimer;
     QElapsedTimer m_spoofCooldownTimer;
+    QElapsedTimer m_highTempAlertTimer;
     QString m_lastLoggedKey;
 
     bool m_hasLivenessEma = false;

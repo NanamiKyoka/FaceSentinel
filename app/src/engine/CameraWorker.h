@@ -28,6 +28,8 @@ public:
 
     void setInferenceFpsLimit(int fps);
     int inferenceFpsLimit() const;
+    void setMatchThreshold(double threshold);
+    double matchThreshold() const;
 
     bool latestFrameCopy(cv::Mat &outBgr, cv::Mat *outRawBgr = nullptr) const;
     bool encodeLatestJpeg(QByteArray &outJpeg, int quality = 80) const;
@@ -49,7 +51,11 @@ signals:
                        double screenScore,
                        double livenessScore,
                        int matchedPersonId,
+                       const QString &matchedPersonUuid,
                        const QString &matchedName,
+                       qint64 matchedValidFrom,
+                       qint64 matchedValidTo,
+                       const QString &matchedScheduleJson,
                        double similarity,
                        double elapsedMs);
 
@@ -64,6 +70,7 @@ private:
     FaceEngine *m_engine = nullptr;
     std::atomic<bool> m_running{false};
     std::atomic<int> m_inferenceFpsLimit{8};
+    std::atomic<double> m_matchThreshold{0.363};
     std::thread m_thread;
 
     mutable std::mutex m_frameMutex;

@@ -27,7 +27,7 @@ Item {
                     Layout.fillWidth: true
 
                     Label {
-                        text: qsTr("人脸底库列表 (%1)").arg(AppController.personCount)
+                        text: qsTr("已同步本门授权底库 (%1)").arg(AppController.personCount)
                         color: Theme.textPrimary
                         font.pixelSize: 16
                         font.weight: Font.DemiBold
@@ -38,8 +38,9 @@ Item {
                     }
 
                     Button {
-                        text: qsTr("刷新")
-                        onClicked: AppController.refreshDashboard()
+                        text: qsTr("拉取同步")
+                        enabled: AppController.paired
+                        onClicked: AppController.syncNow()
                     }
                 }
 
@@ -77,7 +78,7 @@ Item {
                                 }
 
                                 Label {
-                                    text: qsTr("编号: %1 · 部门: %2 · 特征数: %3")
+                                    text: qsTr("学/工号: %1 · 类型/宿舍: %2 · 特征数: %3")
                                         .arg(personDelegate.modelData.employeeCode || "-")
                                         .arg(personDelegate.modelData.department || "-")
                                         .arg(personDelegate.modelData.embeddingCount)
@@ -86,9 +87,9 @@ Item {
                                 }
                             }
 
-                            Button {
-                                text: qsTr("删除")
-                                onClicked: AppController.removePerson(personDelegate.modelData.id)
+                            StatusBadge {
+                                label: qsTr("云端下发")
+                                tone: Theme.accent
                             }
                         }
                     }
@@ -109,11 +110,23 @@ Item {
                 anchors.margins: Theme.spaceMd
                 spacing: Theme.spaceSm
 
-                Label {
-                    text: qsTr("最近识别与防伪日志")
-                    color: Theme.textPrimary
-                    font.pixelSize: 16
-                    font.weight: Font.DemiBold
+                RowLayout {
+                    Layout.fillWidth: true
+
+                    Label {
+                        text: qsTr("本地通行 Outbox 队列 (待传 %1)").arg(AppController.pendingOutboxCount)
+                        color: Theme.textPrimary
+                        font.pixelSize: 16
+                        font.weight: Font.DemiBold
+                    }
+
+                    Item { Layout.fillWidth: true }
+
+                    Button {
+                        text: qsTr("立即补传")
+                        enabled: AppController.paired && AppController.pendingOutboxCount > 0
+                        onClicked: AppController.flushOutboxNow()
+                    }
                 }
 
                 ListView {
@@ -127,7 +140,7 @@ Item {
                         id: logDelegate
                         required property var modelData
                         width: ListView.view.width
-                        height: 54
+                        height: 58
                         radius: Theme.radiusMd
                         color: Theme.bgElevated
                         border.width: 1
@@ -143,7 +156,7 @@ Item {
                                 spacing: 2
 
                                 Label {
-                                    text: logDelegate.modelData.personName
+                                    text: qsTr("%1 · %2").arg(logDelegate.modelData.personName).arg(logDelegate.modelData.eventType)
                                     color: Theme.textPrimary
                                     font.pixelSize: 14
                                     font.weight: Font.Medium
@@ -157,6 +170,11 @@ Item {
                                     color: Theme.textSecondary
                                     font.pixelSize: 12
                                 }
+                            }
+
+                            StatusBadge {
+                                label: logDelegate.modelData.syncState === 1 ? qsTr("已同步") : qsTr("待补传")
+                                tone: logDelegate.modelData.syncState === 1 ? Theme.success : Theme.warning
                             }
 
                             StatusBadge {

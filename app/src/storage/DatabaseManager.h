@@ -1,8 +1,10 @@
 #pragma once
 
+#include <QJsonArray>
 #include <QObject>
 #include <QSqlDatabase>
 #include <QString>
+#include <QStringList>
 #include <QVariantList>
 #include <QVariantMap>
 
@@ -19,31 +21,46 @@ public:
     QString databasePath() const;
     QString lastError() const;
 
+    QString getStateValue(const QString &key, const QString &fallback = QString()) const;
+    bool setStateValue(const QString &key, const QString &value);
+    qint64 lastSyncSeq() const;
+
     int personCount() const;
     int todayAccessCount() const;
     int spoofBlockedCount() const;
+    int pendingOutboxCount() const;
 
     QVariantList fetchPersons(int limit = 100) const;
     QVariantList fetchRecentLogs(int limit = 50) const;
-    QVariantList fetchAllEmbeddings() const;
+    QVariantList fetchAllEmbeddings(const QString &modelVersion = QStringLiteral("sface_2021dec")) const;
 
-    bool addPerson(const QString &name,
-                   const QString &employeeCode,
-                   const QString &department,
-                   const QString &role = QStringLiteral("member"),
-                   QVariantMap *createdRecord = nullptr);
-    bool saveEmbedding(int personId,
-                       const QByteArray &vectorBlob,
-                       const QString &modelName = QStringLiteral("sface_2021dec"));
-    bool deletePerson(int personId, bool *found = nullptr);
+    bool applySnapshot(qint64 snapshotSeq, const QJsonArray &items);
+    bool applyIncrementalChanges(qint64 nextSeq, const QJsonArray &changes);
+    bool clearSyncedDirectory();
 
-    bool recordAccessLog(int personId,
+    bool recordOutboxLog(const QString &personUuid,
                          const QString &personName,
+                         const QString &direction,
+                         const QString &eventType,
                          const QString &livenessStatus,
                          double livenessScore,
                          double similarityScore,
+                         qint64 occurredAtSec,
                          const QString &snapshotPath = QString(),
                          QVariantMap *createdRecord = nullptr);
+
+    QVariantList fetchPendingOutboxLogs(int limit = 100) const;
+    bool markOutboxLogsSynced(const QStringList &logUuids);
+    bool incrementOutboxLogRetry(const QStringList &logUuids);
+
+    bool recordOutboxAlert(const QString &alertType,
+                           const QString &severity,
+                           const QString &detailJson,
+                           qint64 occurredAtSec);
+    QVariantList fetchPendingOutboxAlerts(int limit = 50) const;
+    bool markOutboxAlertsSynced(const QStringList &alertUuids);
+
+    void pruneSyncedSnapshots(const QString &snapshotsDir, qint64 maxBytes = 1024LL * 1024LL * 1024LL, int maxDays = 14);
 
 private:
     bool ensureSchema();

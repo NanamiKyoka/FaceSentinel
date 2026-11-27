@@ -1,7 +1,13 @@
 #include "AppController.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QJsonDocument>
 #include <QJsonObject>
+#include <QTime>
+#include <QUuid>
 
 #include <algorithm>
 #include <cmath>
@@ -10,11 +16,59 @@
 AppController::AppController(QObject *parent)
     : QObject(parent)
     , m_camera(&m_engine, this)
+    , m_sync(&m_identity, &m_database, &m_engine, &m_monitor, this)
     , m_webServer(&m_database, &m_engine, &m_monitor, &m_camera, this, this)
     , m_cameraStatusText(QStringLiteral("摄像头待机中"))
 {
-    connect(&m_monitor, &SystemMonitor::metricsUpdated, this, &AppController::telemetryChanged);
-    connect(&m_webServer, &WebServer::databaseMutated, this, &AppController::refreshDashboard);
+    m_identity.initialize();
+
+    connect(&m_monitor, &SystemMonitor::metricsUpdated, this, [this]() {
+        emit telemetryChanged();
+        const double temp = m_monitor.cpuTempC();
+        if (temp >= 78.0 && (!m_highTempAlertTimer.isValid() || m_highTempAlertTimer.elapsed() >= 120000)) {
+            m_highTempAlertTimer.restart();
+            QJsonObject detail;
+            detail[QStringLiteral("cpu_temp_c")] = temp;
+            m_database.recordOutboxAlert(
+                QStringLiteral("HIGH_TEMP"),
+                QStringLiteral("CRITICAL"),
+                QString::fromUtf8(QJsonDocument(detail).toJson(QJsonDocument::Compact)),
+                m_sync.calibratedNowSec());
+            m_sync.flushOutboxNow();
+        }
+    });
+
+    connect(&m_door, &DoorController::stateChanged, this, &AppController::doorStateChanged);
+    connect(&m_door, &DoorController::doorTimeoutAlert, this, [this](int openSeconds) {
+        QJsonObject detail;
+        detail[QStringLiteral("open_seconds")] = openSeconds;
+        detail[QStringLiteral("device_code")] = m_identity.credentials().deviceCode;
+        m_database.recordOutboxAlert(
+            QStringLiteral("DOOR_TIMEOUT"),
+            QStringLiteral("WARN"),
+            QString::fromUtf8(QJsonDocument(detail).toJson(QJsonDocument::Compact)),
+            m_sync.calibratedNowSec());
+        m_sync.flushOutboxNow();
+    });
+
+    connect(&m_sync, &EdgeSyncManager::stateChanged, this, &AppController::syncStateChanged);
+    connect(&m_sync, &EdgeSyncManager::directoryUpdated, this, &AppController::refreshDashboard);
+    connect(&m_sync, &EdgeSyncManager::outboxFlushed, this, &AppController::refreshDashboard);
+    connect(&m_sync, &EdgeSyncManager::remoteOpenDoorRequested, &m_door, &DoorController::unlockDoor);
+    connect(&m_sync, &EdgeSyncManager::remoteConfigUpdateRequested, this, [this](const QJsonObject &params) {
+        if (params.contains(QStringLiteral("inference_fps_limit"))) {
+            setInferenceFpsLimit(params.value(QStringLiteral("inference_fps_limit")).toInt(m_inferenceFpsLimit));
+        }
+        if (params.contains(QStringLiteral("cpu_thread_limit"))) {
+            setCpuThreadLimit(params.value(QStringLiteral("cpu_thread_limit")).toInt(cpuThreadLimit()));
+        }
+        if (params.contains(QStringLiteral("match_threshold"))) {
+            m_camera.setMatchThreshold(params.value(QStringLiteral("match_threshold")).toDouble(0.363));
+        }
+        if (params.contains(QStringLiteral("door_open_timeout_sec"))) {
+            m_door.setDoorOpenTimeoutSec(params.value(QStringLiteral("door_open_timeout_sec")).toInt(10));
+        }
+    });
 
     connect(&m_camera, &CameraWorker::runningChanged, this, [this](bool running) {
         m_cameraActive = running;
@@ -43,11 +97,12 @@ AppController::AppController(QObject *parent)
 
     m_logCooldownTimer.start();
     m_monitor.start(2000);
-    m_database.initialize();
+    m_database.initialize(m_identity.dbPath());
     m_engine.initialize(QString(), 2);
     m_camera.setInferenceFpsLimit(m_inferenceFpsLimit);
-    m_webServer.start();
+    m_webServer.start(m_identity.suggestedHttpPort(), m_identity.suggestedWsPort());
     refreshDashboard();
+    m_sync.start();
 
     if (qEnvironmentVariableIntValue("FACESENTINEL_AUTO_CAMERA") == 1) {
         m_camera.start();
@@ -61,13 +116,14 @@ AppController::~AppController()
 
 void AppController::shutdown()
 {
+    m_sync.stop();
     m_camera.stop();
     m_webServer.stop();
 }
 
 QString AppController::appVersion() const
 {
-    return QStringLiteral("0.1.0");
+    return QStringLiteral("0.2.0");
 }
 
 QString AppController::platformLabel() const
@@ -112,6 +168,11 @@ int AppController::todayAccessCount() const
 int AppController::spoofBlockedCount() const
 {
     return m_database.spoofBlockedCount();
+}
+
+int AppController::pendingOutboxCount() const
+{
+    return m_database.pendingOutboxCount();
 }
 
 bool AppController::detectorReady() const
@@ -192,6 +253,116 @@ QString AppController::webDashboardUrl() const
     return QStringLiteral("http://127.0.0.1:%1").arg(m_webServer.httpPort());
 }
 
+bool AppController::paired() const
+{
+    return m_identity.isPaired();
+}
+
+bool AppController::hubOnline() const
+{
+    return m_sync.isHubOnline();
+}
+
+bool AppController::mqttConnected() const
+{
+    return m_sync.isMqttConnected();
+}
+
+QString AppController::hwUid() const
+{
+    return m_identity.hwUid();
+}
+
+QString AppController::instanceId() const
+{
+    return m_identity.instanceId();
+}
+
+QString AppController::deviceCode() const
+{
+    const QString code = m_identity.credentials().deviceCode;
+    return code.isEmpty() ? QStringLiteral("未配对") : code;
+}
+
+QString AppController::deviceDirection() const
+{
+    const QString dir = m_identity.credentials().direction;
+    return dir.isEmpty() ? QStringLiteral("IN") : dir;
+}
+
+QString AppController::pairingCode() const
+{
+    return m_sync.pairingCode();
+}
+
+QString AppController::syncStatusText() const
+{
+    return m_sync.syncStatusText();
+}
+
+qint64 AppController::lastSyncSeq() const
+{
+    return m_database.lastSyncSeq();
+}
+
+QString AppController::hubUrl() const
+{
+    return m_identity.hubUrl();
+}
+
+void AppController::setHubUrl(const QString &url)
+{
+    if (url.trimmed() == m_identity.hubUrl()) {
+        return;
+    }
+    m_identity.setHubUrl(url);
+    emit syncStateChanged();
+}
+
+QString AppController::mqttBroker() const
+{
+    return m_identity.mqttBroker();
+}
+
+void AppController::setMqttBroker(const QString &broker)
+{
+    if (broker.trimmed() == m_identity.mqttBroker()) {
+        return;
+    }
+    m_identity.setMqttBroker(broker);
+    emit syncStateChanged();
+}
+
+bool AppController::doorUnlocked() const
+{
+    return m_door.isUnlocked();
+}
+
+bool AppController::doorOpen() const
+{
+    return m_door.isDoorOpen();
+}
+
+bool AppController::doorAlarmActive() const
+{
+    return m_door.isAlarmActive();
+}
+
+QString AppController::doorStatusText() const
+{
+    return m_door.statusText();
+}
+
+QString AppController::doorLastReason() const
+{
+    return m_door.lastActionReason();
+}
+
+bool AppController::hardwareGpioMode() const
+{
+    return m_door.isHardwareGpioMode();
+}
+
 bool AppController::faceDetected() const
 {
     return m_faceDetected;
@@ -247,11 +418,6 @@ double AppController::latestInferenceMs() const
     return m_latestInferenceMs;
 }
 
-QString AppController::lastEnrollMessage() const
-{
-    return m_lastEnrollMessage;
-}
-
 QVariantList AppController::personsList() const
 {
     return m_personsList;
@@ -267,7 +433,9 @@ void AppController::refreshDashboard()
     m_personsList = m_database.fetchPersons(100);
     m_recentLogs = m_database.fetchRecentLogs(50);
     syncEngineEmbeddings();
+    m_database.pruneSyncedSnapshots(m_identity.snapshotsDirectory());
     emit dataChanged();
+    emit syncStateChanged();
 }
 
 void AppController::toggleCamera()
@@ -286,111 +454,39 @@ void AppController::reloadModels()
     emit stateChanged();
 }
 
-bool AppController::enrollPerson(const QString &name,
-                                 const QString &employeeCode,
-                                 const QString &department)
+void AppController::syncNow()
 {
-    if (!m_database.addPerson(name, employeeCode, department)) {
-        setEnrollMessage(QStringLiteral("建档失败，请检查姓名或数据库状态"));
-        return false;
-    }
-    refreshDashboard();
-    QJsonObject msg;
-    msg[QStringLiteral("type")] = QStringLiteral("persons_changed");
-    m_webServer.broadcastJson(msg);
-    setEnrollMessage(QStringLiteral("已建档 (未采集人脸): %1").arg(name.trimmed()));
-    return true;
+    m_sync.syncNow();
 }
 
-bool AppController::enrollPersonWithFace(const QString &name,
-                                         const QString &employeeCode,
-                                         const QString &department)
+void AppController::flushOutboxNow()
 {
-    const QString trimmedName = name.trimmed();
-    if (trimmedName.isEmpty()) {
-        setEnrollMessage(QStringLiteral("请先输入人员姓名"));
-        return false;
-    }
-
-    cv::Mat frameBgr;
-    cv::Mat rawFrameBgr;
-    if (!m_camera.latestFrameCopy(frameBgr, &rawFrameBgr)) {
-        setEnrollMessage(QStringLiteral("请先启动实时摄像头并等待画面就绪"));
-        return false;
-    }
-
-    const FaceEngine::AnalysisResult res = m_engine.analyzeFrame(frameBgr, false, 0.363, rawFrameBgr);
-    if (!res.faceFound) {
-        setEnrollMessage(QStringLiteral("未检测到清晰人脸，请正对摄像头"));
-        return false;
-    }
-
-    if (res.quality != FaceEngine::FaceQuality::Ok) {
-        setEnrollMessage(res.qualityHint);
-        return false;
-    }
-
-    if (m_engine.isLivenessReady() && res.liveness.isSpoof()) {
-        setEnrollMessage(QStringLiteral("检测到非活体假体攻击，已拒绝入库"));
-        QVariantMap spoofLog;
-        m_database.recordAccessLog(
-            0,
-            QStringLiteral("入库拦截(%1)").arg(trimmedName),
-            res.liveness.statusCode(),
-            res.liveness.bestConfidence(),
-            0.0,
-            QString(),
-            &spoofLog);
-        refreshDashboard();
-        QJsonObject wsMsg;
-        wsMsg[QStringLiteral("type")] = QStringLiteral("new_log");
-        wsMsg[QStringLiteral("data")] = QJsonObject::fromVariantMap(spoofLog);
-        m_webServer.broadcastJson(wsMsg);
-        return false;
-    }
-
-    if (m_engine.isLivenessReady() && !res.liveness.isReal()) {
-        setEnrollMessage(QStringLiteral("活体置信度不足，请保持正脸并稳定光线后重试"));
-        return false;
-    }
-
-    cv::Mat feature;
-    if (!m_engine.extractFeature(frameBgr, res.faceRow, feature)) {
-        setEnrollMessage(QStringLiteral("SFace 模型未就绪，无法提取特征"));
-        return false;
-    }
-
-    QVariantMap personRecord;
-    if (!m_database.addPerson(trimmedName, employeeCode, department, QStringLiteral("member"), &personRecord)) {
-        setEnrollMessage(QStringLiteral("人员建档写入数据库失败"));
-        return false;
-    }
-
-    const int personId = personRecord.value(QStringLiteral("id")).toInt();
-    const QByteArray blob = FaceEngine::featureToBytes(feature);
-    if (!m_database.saveEmbedding(personId, blob)) {
-        setEnrollMessage(QStringLiteral("特征向量保存失败"));
-        return false;
-    }
-
-    refreshDashboard();
-    QJsonObject wsMsg;
-    wsMsg[QStringLiteral("type")] = QStringLiteral("persons_changed");
-    m_webServer.broadcastJson(wsMsg);
-    setEnrollMessage(QStringLiteral("已建档并提取活体人脸特征: %1").arg(trimmedName));
-    return true;
+    m_sync.flushOutboxNow();
 }
 
-bool AppController::removePerson(int personId)
+void AppController::requestPairing()
 {
-    if (!m_database.deletePerson(personId)) {
-        return false;
-    }
-    refreshDashboard();
-    QJsonObject msg;
-    msg[QStringLiteral("type")] = QStringLiteral("persons_changed");
-    m_webServer.broadcastJson(msg);
-    return true;
+    m_sync.requestPairing();
+}
+
+void AppController::unpairAndReset()
+{
+    m_sync.unpairAndReset();
+}
+
+void AppController::simulateDoorOpen(bool open)
+{
+    m_door.simulateDoorSensor(open);
+}
+
+void AppController::triggerExitButton()
+{
+    m_door.triggerExitButton();
+}
+
+void AppController::remoteTestUnlock()
+{
+    m_door.unlockDoor(3000, QStringLiteral("本机管理员调试开锁"));
 }
 
 void AppController::onCameraAnalysisReady(bool faceFound,
@@ -406,10 +502,15 @@ void AppController::onCameraAnalysisReady(bool faceFound,
                                           double screenScore,
                                           double livenessScore,
                                           int matchedPersonId,
+                                          const QString &matchedPersonUuid,
                                           const QString &matchedName,
+                                          qint64 matchedValidFrom,
+                                          qint64 matchedValidTo,
+                                          const QString &matchedScheduleJson,
                                           double similarity,
                                           double elapsedMs)
 {
+    Q_UNUSED(matchedPersonId);
     m_faceDetected = faceFound;
     m_faceNormX = normX;
     m_faceNormY = normY;
@@ -507,19 +608,46 @@ void AppController::onCameraAnalysisReady(bool faceFound,
     m_liveLivenessScore = smoothedScore;
 
     const bool isReal = (smoothedStatus == QStringLiteral("REAL"));
-    m_liveMatchedName = isReal ? matchedName : QString();
-    m_liveSimilarity = isReal ? similarity : 0.0;
+    const bool hasMatched = isReal && !matchedPersonUuid.isEmpty();
+    const qint64 nowSec = m_sync.calibratedNowSec();
+
+    QString eventType = QStringLiteral("STRANGER");
+    bool allowOpen = false;
+    if (hasMatched) {
+        const bool withinValidity =
+            (matchedValidFrom <= 0 || nowSec >= matchedValidFrom)
+            && (matchedValidTo <= 0 || nowSec <= matchedValidTo);
+        if (!withinValidity) {
+            eventType = QStringLiteral("EXPIRED");
+        } else if (!isWithinSchedule(matchedScheduleJson, nowSec)) {
+            eventType = QStringLiteral("OUT_OF_SCHEDULE");
+        } else {
+            eventType = QStringLiteral("PASS");
+            allowOpen = true;
+        }
+    }
+
+    m_liveMatchedName = hasMatched ? matchedName : QString();
+    m_liveSimilarity = hasMatched ? similarity : 0.0;
 
     if (smoothedStatus == QStringLiteral("PAPER_SPOOF")) {
         m_liveLivenessText = QStringLiteral("假体拦截: 纸质照片");
+        eventType = QStringLiteral("SPOOF_BLOCKED");
     } else if (smoothedStatus == QStringLiteral("SCREEN_SPOOF")) {
         m_liveLivenessText = QStringLiteral("假体拦截: 屏幕翻拍");
+        eventType = QStringLiteral("SPOOF_BLOCKED");
     } else if (smoothedStatus == QStringLiteral("UNCERTAIN")) {
         m_liveLivenessText = QStringLiteral("活体核验中...");
     } else if (isReal) {
-        m_liveLivenessText = matchedPersonId > 0
-            ? QStringLiteral("%1 · 真人验证通过").arg(matchedName)
-            : QStringLiteral("活体真人 · 未入库人员");
+        if (eventType == QStringLiteral("PASS")) {
+            m_liveLivenessText = QStringLiteral("%1 · 验证通过已开锁").arg(matchedName);
+        } else if (eventType == QStringLiteral("EXPIRED")) {
+            m_liveLivenessText = QStringLiteral("%1 · 授权已过期").arg(matchedName);
+        } else if (eventType == QStringLiteral("OUT_OF_SCHEDULE")) {
+            m_liveLivenessText = QStringLiteral("%1 · 非允许通行时段").arg(matchedName);
+        } else {
+            m_liveLivenessText = QStringLiteral("活体真人 · 未授权人员");
+        }
     } else {
         m_liveLivenessText = QStringLiteral("已检测到人脸");
     }
@@ -534,14 +662,14 @@ void AppController::onCameraAnalysisReady(bool faceFound,
     }
 
     const QString logKey = isReal
-        ? (matchedPersonId > 0 ? QStringLiteral("person:%1").arg(matchedPersonId) : QStringLiteral("unknown_real"))
+        ? (hasMatched ? QStringLiteral("person:%1:%2").arg(matchedPersonUuid, eventType) : QStringLiteral("unknown_real"))
         : QStringLiteral("spoof:%1").arg(smoothedStatus);
 
     bool shouldLog = false;
     if (isConfirmedSpoof) {
         shouldLog = !m_spoofCooldownTimer.isValid() || m_spoofCooldownTimer.elapsed() >= 4000;
-    } else if (matchedPersonId > 0) {
-        shouldLog = (m_lastLoggedKey != logKey) || (m_logCooldownTimer.elapsed() >= 3000);
+    } else if (hasMatched) {
+        shouldLog = (m_lastLoggedKey != logKey) || (m_logCooldownTimer.elapsed() >= 4000);
     } else {
         shouldLog = m_logCooldownTimer.elapsed() >= 5000;
     }
@@ -553,19 +681,30 @@ void AppController::onCameraAnalysisReady(bool faceFound,
         }
         m_lastLoggedKey = logKey;
 
-        const int loggedPersonId = isReal ? matchedPersonId : 0;
-        const QString displayName = (isReal && matchedPersonId > 0)
+        if (allowOpen) {
+            m_door.unlockDoor(3000, QStringLiteral("人脸放行: %1").arg(matchedName));
+        }
+
+        const QString displayName = hasMatched
             ? matchedName
-            : (isReal ? QStringLiteral("未入库访客") : QStringLiteral("假体拦截"));
+            : (isReal ? QStringLiteral("未授权访客") : QStringLiteral("假体拦截"));
+
+        QString snapshotPath;
+        if (!allowOpen) {
+            snapshotPath = saveSnapshotIfPossible(eventType);
+        }
 
         QVariantMap createdLog;
-        if (m_database.recordAccessLog(
-                loggedPersonId,
+        if (m_database.recordOutboxLog(
+                hasMatched ? matchedPersonUuid : QString(),
                 displayName,
+                deviceDirection(),
+                eventType,
                 smoothedStatus,
                 smoothedScore,
                 isReal ? similarity : 0.0,
-                QString(),
+                nowSec,
+                snapshotPath,
                 &createdLog)) {
             m_recentLogs = m_database.fetchRecentLogs(50);
             emit dataChanged();
@@ -574,6 +713,10 @@ void AppController::onCameraAnalysisReady(bool faceFound,
             wsMsg[QStringLiteral("type")] = QStringLiteral("new_log");
             wsMsg[QStringLiteral("data")] = QJsonObject::fromVariantMap(createdLog);
             m_webServer.broadcastJson(wsMsg);
+
+            if (m_sync.isHubOnline()) {
+                m_sync.flushOutboxNow();
+            }
         }
     }
 }
@@ -603,21 +746,60 @@ void AppController::syncEngineEmbeddings()
             continue;
         }
         FaceEngine::StoredFace item;
-        item.personId = m.value(QStringLiteral("personId")).toInt();
+        item.personUuid = m.value(QStringLiteral("personUuid")).toString();
         item.name = m.value(QStringLiteral("name")).toString();
-        item.employeeCode = m.value(QStringLiteral("employeeCode")).toString();
-        item.department = m.value(QStringLiteral("department")).toString();
+        item.employeeCode = m.value(QStringLiteral("personNo")).toString();
+        item.personType = m.value(QStringLiteral("personType")).toString();
+        item.department = m.value(QStringLiteral("roomNo")).toString();
+        item.validFrom = m.value(QStringLiteral("validFrom")).toLongLong();
+        item.validTo = m.value(QStringLiteral("validTo")).toLongLong();
+        item.scheduleJson = m.value(QStringLiteral("scheduleJson")).toString();
         item.feature = feat;
         list.push_back(std::move(item));
     }
     m_engine.setDatabaseEmbeddings(std::move(list));
 }
 
-void AppController::setEnrollMessage(const QString &msg)
+bool AppController::isWithinSchedule(const QString &scheduleJson, qint64 nowSec) const
 {
-    if (m_lastEnrollMessage == msg) {
-        return;
+    if (scheduleJson.isEmpty() || scheduleJson == QStringLiteral("{}")) {
+        return true;
     }
-    m_lastEnrollMessage = msg;
-    emit enrollMessageChanged();
+    const QJsonDocument doc = QJsonDocument::fromJson(scheduleJson.toUtf8());
+    if (!doc.isObject()) {
+        return true;
+    }
+    const QJsonObject obj = doc.object();
+    const QString startStr = obj.value(QStringLiteral("start")).toString();
+    const QString endStr = obj.value(QStringLiteral("end")).toString();
+    if (startStr.isEmpty() || endStr.isEmpty()) {
+        return true;
+    }
+    const QTime startTime = QTime::fromString(startStr, QStringLiteral("HH:mm"));
+    const QTime endTime = QTime::fromString(endStr, QStringLiteral("HH:mm"));
+    if (!startTime.isValid() || !endTime.isValid()) {
+        return true;
+    }
+    const QTime cur = QDateTime::fromSecsSinceEpoch(nowSec).time();
+    if (startTime <= endTime) {
+        return cur >= startTime && cur <= endTime;
+    }
+    return cur >= startTime || cur <= endTime;
+}
+
+QString AppController::saveSnapshotIfPossible(const QString &prefix)
+{
+    QByteArray jpeg;
+    if (!m_camera.encodeLatestJpeg(jpeg, 82)) {
+        return {};
+    }
+    const QString filename = QStringLiteral("%1_%2.jpg")
+        .arg(prefix, QUuid::createUuid().toString(QUuid::WithoutBraces).left(12));
+    const QString fullPath = QDir(m_identity.snapshotsDirectory()).filePath(filename);
+    QFile f(fullPath);
+    if (!f.open(QIODevice::WriteOnly)) {
+        return {};
+    }
+    f.write(jpeg);
+    return fullPath;
 }

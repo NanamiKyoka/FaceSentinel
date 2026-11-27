@@ -70,6 +70,16 @@ int CameraWorker::inferenceFpsLimit() const
     return m_inferenceFpsLimit.load();
 }
 
+void CameraWorker::setMatchThreshold(double threshold)
+{
+    m_matchThreshold.store(std::clamp(threshold, 0.15, 0.90));
+}
+
+double CameraWorker::matchThreshold() const
+{
+    return m_matchThreshold.load();
+}
+
 bool CameraWorker::latestFrameCopy(cv::Mat &outBgr, cv::Mat *outRawBgr) const
 {
     std::lock_guard<std::mutex> lock(m_frameMutex);
@@ -405,7 +415,7 @@ void CameraWorker::runLoop()
         const qint64 minIntervalMs = std::max<qint64>(30, 1000 / std::max(1, m_inferenceFpsLimit.load()));
         if (m_engine && inferTimer.elapsed() >= minIntervalMs) {
             inferTimer.restart();
-            const FaceEngine::AnalysisResult res = m_engine->analyzeFrame(*activeFrame, true, 0.363, frame);
+            const FaceEngine::AnalysisResult res = m_engine->analyzeFrame(*activeFrame, true, m_matchThreshold.load(), frame);
             if (res.faceFound) {
                 const double fw = static_cast<double>(activeFrame->cols);
                 const double fh = static_cast<double>(activeFrame->rows);
@@ -424,7 +434,11 @@ void CameraWorker::runLoop()
                     res.liveness.screenScore,
                     res.liveness.bestConfidence(),
                     res.matchedPersonId,
+                    res.matchedPersonUuid,
                     res.matchedName,
+                    res.matchedValidFrom,
+                    res.matchedValidTo,
+                    res.matchedScheduleJson,
                     res.similarity,
                     res.elapsedMs);
             } else {
@@ -441,6 +455,10 @@ void CameraWorker::runLoop()
                     0.0,
                     0.0,
                     0.0,
+                    0,
+                    QString(),
+                    QString(),
+                    0,
                     0,
                     QString(),
                     0.0,
