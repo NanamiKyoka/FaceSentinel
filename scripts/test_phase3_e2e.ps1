@@ -11,13 +11,13 @@ Pop-Location
 
 $env:PATH = "E:\ProgramFiles\Qt\6.11.0\msvc2022_64\bin;E:\ProgramFiles\vcpkg\installed\x64-windows\bin;" + $env:PATH
 $env:FACESENTINEL_MODELS_DIR = Join-Path $root "models"
-$env:HUB_HTTP_ADDR = "127.0.0.1:18082"
+$env:HUB_HTTP_ADDR = "127.0.0.1:28082"
 
 $extProc = Start-Process -FilePath $extractorExe -WorkingDirectory $root -PassThru -WindowStyle Hidden
 $hubProc = Start-Process -FilePath $hubExe -WorkingDirectory (Join-Path $root "hub") -PassThru -WindowStyle Hidden
 
 try {
-    $webRoot = "http://127.0.0.1:18082"
+    $webRoot = "http://127.0.0.1:28082"
     $base = "$webRoot/api/v1"
     for ($i = 0; $i -lt 20; $i++) {
         try {

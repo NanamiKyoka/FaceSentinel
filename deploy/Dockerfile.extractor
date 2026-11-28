@@ -1,0 +1,42 @@
+FROM debian:trixie-slim AS builder
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    cmake \
+    ninja-build \
+    pkg-config \
+    qt6-base-dev \
+    libopencv-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src
+COPY CMakeLists.txt ./
+COPY engine ./engine
+COPY app/third_party ./app/third_party
+
+RUN cmake -S . -B /build -G Ninja \
+      -DCMAKE_BUILD_TYPE=Release \
+      -DBUILD_EDGE_APP=OFF \
+    && cmake --build /build --target facesentinel_extractor -j"$(nproc)"
+
+FROM debian:trixie-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    curl \
+    libqt6core6t64 \
+    libopencv-core410 \
+    libopencv-dnn410 \
+    libopencv-imgcodecs410 \
+    libopencv-imgproc410 \
+    libopencv-objdetect410 \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+COPY --from=builder /build/facesentinel_extractor /app/facesentinel_extractor
+
+ENV FACESENTINEL_EXTRACTOR_HOST=0.0.0.0
+ENV FACESENTINEL_EXTRACTOR_PORT=9001
+ENV FACESENTINEL_MODELS_DIR=/app/models
+
+EXPOSE 9001
+CMD ["/app/facesentinel_extractor"]

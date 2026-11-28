@@ -9,19 +9,27 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-find_package(Qt6 6.8 REQUIRED COMPONENTS
-    Core
-    Gui
-    Quick
-    QuickControls2
-    Sql
-    Network
-    WebSockets
-    Qml
-    QmlIntegration
-)
+option(BUILD_EDGE_APP "Build Qt Quick edge terminal app" ON)
 
-qt_standard_project_setup(REQUIRES 6.8)
+if(BUILD_EDGE_APP)
+    find_package(Qt6 6.8 REQUIRED COMPONENTS
+        Core
+        Gui
+        Quick
+        QuickControls2
+        Sql
+        Network
+        WebSockets
+        Qml
+        QmlIntegration
+    )
+    qt_standard_project_setup(REQUIRES 6.8)
+else()
+    find_package(Qt6 6.5 REQUIRED COMPONENTS Core)
+    qt_standard_project_setup(REQUIRES 6.5)
+endif()
 
 add_subdirectory(engine)
-add_subdirectory(app)
+if(BUILD_EDGE_APP)
+    add_subdirectory(app)
+endif()

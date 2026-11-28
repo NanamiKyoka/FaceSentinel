@@ -12,16 +12,16 @@ Pop-Location
 
 $env:PATH = "E:\ProgramFiles\Qt\6.11.0\msvc2022_64\bin;E:\ProgramFiles\vcpkg\installed\x64-windows\bin;" + $env:PATH
 $env:FACESENTINEL_MODELS_DIR = Join-Path $root "models"
-$env:HUB_HTTP_ADDR = "127.0.0.1:18081"
+$env:HUB_HTTP_ADDR = "127.0.0.1:28081"
 
 $extProc = Start-Process -FilePath $extractorExe -WorkingDirectory $root -PassThru -WindowStyle Hidden
 $hubProc = Start-Process -FilePath $hubExe -WorkingDirectory (Join-Path $root "hub") -PassThru -WindowStyle Hidden
 
 $env:QT_QPA_PLATFORM = "offscreen"
-$env:FACESENTINEL_HUB_URL = "http://127.0.0.1:18081"
+$env:FACESENTINEL_HUB_URL = "http://127.0.0.1:28081"
 $env:FACESENTINEL_MQTT_BROKER = "tcp://127.0.0.1:1883"
-$env:FACESENTINEL_PORT = "18091"
-$env:FACESENTINEL_WS_PORT = "18092"
+$env:FACESENTINEL_PORT = "28091"
+$env:FACESENTINEL_WS_PORT = "28092"
 $testDataDir = Join-Path $root "build\test_edge_data"
 if (Test-Path $testDataDir) { Remove-Item -Recurse -Force $testDataDir }
 $env:FACESENTINEL_DATA_DIR = $testDataDir
@@ -29,8 +29,8 @@ $env:FACESENTINEL_DATA_DIR = $testDataDir
 $appProc = Start-Process -FilePath $appExe -ArgumentList "--instance=e3_test" -WorkingDirectory $root -PassThru -WindowStyle Hidden
 
 try {
-    $hubBase = "http://127.0.0.1:18081/api/v1"
-    $edgeHealthUrl = "http://127.0.0.1:18091/api/health"
+    $hubBase = "http://127.0.0.1:28081/api/v1"
+    $edgeHealthUrl = "http://127.0.0.1:28091/api/health"
 
     for ($i = 0; $i -lt 25; $i++) {
         try {

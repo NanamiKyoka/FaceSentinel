@@ -1,0 +1,86 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-facesentinel}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-facesentinel}
+      POSTGRES_DB: ${POSTGRES_DB:-facesentinel}
+      TZ: Asia/Shanghai
+    ports:
+      - "${PG_PORT:-5432}:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-facesentinel} -d ${POSTGRES_DB:-facesentinel}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  mosquitto:
+    image: eclipse-mosquitto:2
+    restart: unless-stopped
+    ports:
+      - "${MQTT_PORT:-1883}:1883"
+    volumes:
+      - ./mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - mosquitto_data:/mosquitto/data
+    healthcheck:
+      test: ["CMD-SHELL", "mosquitto_pub -h 127.0.0.1 -t healthcheck -m ok || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  extractor:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.extractor
+    restart: unless-stopped
+    environment:
+      FACESENTINEL_EXTRACTOR_HOST: "0.0.0.0"
+      FACESENTINEL_EXTRACTOR_PORT: "9001"
+      FACESENTINEL_EXTRACTOR_THREADS: "4"
+      FACESENTINEL_MODELS_DIR: "/app/models"
+    volumes:
+      - ../models:/app/models:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9001/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  hub:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.hub
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mosquitto:
+        condition: service_started
+      extractor:
+        condition: service_healthy
+    environment:
+      HUB_HTTP_ADDR: ":8080"
+      HUB_PG_DSN: "postgres://${POSTGRES_USER:-facesentinel}:${POSTGRES_PASSWORD:-facesentinel}@postgres:5432/${POSTGRES_DB:-facesentinel}?sslmode=disable"
+      HUB_MQTT_BROKER: "tcp://mosquitto:1883"
+      HUB_EXTRACTOR_URL: "http://extractor:9001"
+      HUB_JWT_SECRET: "${HUB_JWT_SECRET:-facesentinel-change-me-in-production}"
+      HUB_ADMIN_USER: "${HUB_ADMIN_USER:-admin}"
+      HUB_ADMIN_PASS: "${HUB_ADMIN_PASS:-facesentinel123}"
+      HUB_STORAGE_DIR: "/app/storage"
+    ports:
+      - "${HUB_PORT:-8080}:8080"
+    volumes:
+      - hub_storage:/app/storage
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/api/v1/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  pg_data:
+  mosquitto_data:
+  hub_storage:

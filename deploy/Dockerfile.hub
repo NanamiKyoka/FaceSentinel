@@ -1,0 +1,35 @@
+FROM node:22-alpine AS web-builder
+
+WORKDIR /src/web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci
+COPY web ./
+RUN npm run build
+
+FROM golang:1.25-bookworm AS go-builder
+
+WORKDIR /src/hub
+COPY hub/go.mod hub/go.sum ./
+RUN go mod download
+COPY hub ./
+COPY --from=web-builder /src/hub/webui/dist ./webui/dist
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /out/facesentinel-hub ./cmd/hub
+
+FROM debian:trixie-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    curl \
+    tzdata \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+COPY --from=go-builder /out/facesentinel-hub /app/facesentinel-hub
+
+ENV TZ=Asia/Shanghai
+ENV GIN_MODE=release
+ENV HUB_HTTP_ADDR=:8080
+ENV HUB_STORAGE_DIR=/app/storage
+
+EXPOSE 8080
+CMD ["/app/facesentinel-hub"]
