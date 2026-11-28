@@ -108,8 +108,11 @@ func NewRouter(
 
 		admin.GET("/persons", s.handleListPersons)
 		admin.POST("/persons/enroll", s.handleEnrollPerson)
+		admin.POST("/persons/batch-import", s.handleBatchImportPersons)
 		admin.DELETE("/persons/:person_uuid", s.handleDeletePerson)
 		admin.GET("/persons/:person_uuid/photo", s.handlePersonPhoto)
+
+		admin.GET("/dorm/curfew-stats", s.handleDormCurfewStats)
 
 		admin.GET("/groups", s.handleListGroups)
 		admin.POST("/groups", s.handleCreateGroup)
@@ -521,6 +524,83 @@ func (s *Server) handleEnrollPerson(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusCreated, p)
+}
+
+func (s *Server) handleBatchImportPersons(c *gin.Context) {
+	fileHeader, err := c.FormFile("file")
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"detail": "zip file is required"})
+		return
+	}
+	if fileHeader.Size > 100*1024*1024 {
+		c.JSON(http.StatusBadRequest, gin.H{"detail": "zip file exceeds 100MB limit"})
+		return
+	}
+	f, err := fileHeader.Open()
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"detail": err.Error()})
+		return
+	}
+	defer f.Close()
+	zipBytes, err := io.ReadAll(io.LimitReader(f, 100*1024*1024+1))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"detail": err.Error()})
+		return
+	}
+
+	var defaultBldgID *uuid.UUID
+	if raw := strings.TrimSpace(c.PostForm("default_building_id")); raw != "" {
+		id, err := uuid.Parse(raw)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"detail": "invalid default_building_id"})
+			return
+		}
+		defaultBldgID = &id
+	}
+
+	var defaultGroupID *uuid.UUID
+	if raw := strings.TrimSpace(c.PostForm("default_group_id")); raw != "" {
+		id, err := uuid.Parse(raw)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"detail": "invalid default_group_id"})
+			return
+		}
+		defaultGroupID = &id
+	}
+
+	res, err := s.person.BatchImportFromZip(c.Request.Context(), zipBytes, defaultBldgID, defaultGroupID)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"detail": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, res)
+}
+
+func (s *Server) handleDormCurfewStats(c *gin.Context) {
+	absentDays, _ := strconv.Atoi(c.DefaultQuery("absent_days", "2"))
+	lookbackDays, _ := strconv.Atoi(c.DefaultQuery("lookback_days", "7"))
+	var bldgID *uuid.UUID
+	if raw := strings.TrimSpace(c.Query("building_id")); raw != "" {
+		id, err := uuid.Parse(raw)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"detail": "invalid building_id"})
+			return
+		}
+		bldgID = &id
+	}
+
+	stats, err := s.audit.GetCurfewStats(c.Request.Context(), service.CurfewQuery{
+		CurfewTime:   c.DefaultQuery("curfew_time", "23:00"),
+		MorningTime:  c.DefaultQuery("morning_time", "05:30"),
+		AbsentDays:   absentDays,
+		LookbackDays: lookbackDays,
+		BuildingID:   bldgID,
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"detail": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, stats)
 }
 
 func (s *Server) handleDeletePerson(c *gin.Context) {

@@ -135,6 +135,62 @@ export interface OtaTask {
   updated_at: string
 }
 
+export interface LateReturnItem {
+  log_uuid: string
+  person_uuid: string
+  person_no: string
+  person_name: string
+  building_name: string
+  room_no: string
+  device_code: string
+  direction: string
+  occurred_at: string
+  local_time_str: string
+  late_minutes: number
+}
+
+export interface ConsecutiveAbsentItem {
+  person_uuid: string
+  person_no: string
+  person_name: string
+  building_name: string
+  room_no: string
+  dorm_state: 'IN_DORM' | 'OUTSIDE' | 'NO_RECORD'
+  last_in_at?: string
+  last_out_at?: string
+  absent_days: number
+  severity: 'WARN' | 'CRITICAL'
+}
+
+export interface CurfewStatsResponse {
+  curfew_time: string
+  morning_time: string
+  absent_threshold: number
+  lookback_days: number
+  analyzed_students: number
+  late_count: number
+  absent_count: number
+  outside_now_count: number
+  late_returns: LateReturnItem[]
+  consecutive_absent: ConsecutiveAbsentItem[]
+}
+
+export interface BatchImportRowResult {
+  row: number
+  person_no: string
+  name: string
+  status: 'ok' | 'error'
+  error?: string
+  person_uuid?: string
+}
+
+export interface BatchImportResult {
+  total: number
+  succeeded: number
+  failed: number
+  results: BatchImportRowResult[]
+}
+
 const TOKEN_KEY = 'facesentinel_admin_token'
 
 export function getToken(): string {
@@ -206,6 +262,8 @@ export const api = {
   persons: () => request<PersonItem[]>('/admin/persons?limit=200'),
   enrollPerson: (form: FormData) =>
     request<PersonItem>('/admin/persons/enroll', { method: 'POST', body: form }),
+  batchImportPersons: (form: FormData) =>
+    request<BatchImportResult>('/admin/persons/batch-import', { method: 'POST', body: form }),
   deletePerson: (personUuid: string) =>
     request<{ deleted: string }>(`/admin/persons/${personUuid}`, { method: 'DELETE' }),
   personPhotoUrl: (personUuid: string) =>
@@ -248,4 +306,20 @@ export const api = {
       body: JSON.stringify({ device_ids }),
     }),
   otaTasks: () => request<OtaTask[]>('/admin/ota/tasks'),
+  curfewStats: (params: {
+    curfew_time?: string
+    morning_time?: string
+    absent_days?: number
+    lookback_days?: number
+    building_id?: string
+  } = {}) => {
+    const qs = new URLSearchParams()
+    if (params.curfew_time) qs.set('curfew_time', params.curfew_time)
+    if (params.morning_time) qs.set('morning_time', params.morning_time)
+    if (params.absent_days) qs.set('absent_days', String(params.absent_days))
+    if (params.lookback_days) qs.set('lookback_days', String(params.lookback_days))
+    if (params.building_id) qs.set('building_id', params.building_id)
+    const suffix = qs.toString() ? `?${qs.toString()}` : ''
+    return request<CurfewStatsResponse>(`/admin/dorm/curfew-stats${suffix}`)
+  },
 }

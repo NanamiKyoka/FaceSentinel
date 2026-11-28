@@ -7,7 +7,9 @@ import {
   type AccessGroup,
   type AccessLogItem,
   type AlertItem,
+  type BatchImportResult,
   type Building,
+  type CurfewStatsResponse,
   type DeviceItem,
   type GroupDetails,
   type OtaRelease,
@@ -18,7 +20,7 @@ import {
   type Zone,
 } from './api'
 
-type TabKey = 'overview' | 'devices' | 'persons' | 'groups' | 'ota'
+type TabKey = 'overview' | 'curfew' | 'devices' | 'persons' | 'groups' | 'ota'
 
 const token = ref(getToken())
 const activeTab = ref<TabKey>('overview')
@@ -43,6 +45,18 @@ const logs = ref<AccessLogItem[]>([])
 const alerts = ref<AlertItem[]>([])
 const otaReleases = ref<OtaRelease[]>([])
 const otaTasks = ref<OtaTask[]>([])
+const curfewStats = ref<CurfewStatsResponse | null>(null)
+const curfewFilter = ref({
+  curfew_time: '23:00',
+  morning_time: '05:30',
+  absent_days: 2,
+  lookback_days: 7,
+  building_id: '',
+})
+const batchZipFile = ref<File | null>(null)
+const batchDefaultBuildingId = ref('')
+const batchDefaultGroupId = ref('')
+const batchImportResult = ref<BatchImportResult | null>(null)
 
 const zoneForm = ref({ code: '', name: '', description: '' })
 const buildingForm = ref({ zone_id: '', code: '', name: '', floors: 6, gender_policy: 'MIX' })
@@ -78,6 +92,7 @@ const pairDialog = ref<HTMLDialogElement | null>(null)
 let refreshTimer: number | undefined
 
 const unresolvedAlerts = computed(() => alerts.value.filter((a) => !a.resolved))
+const curfewBadgeCount = computed(() => (curfewStats.value ? curfewStats.value.late_count + curfewStats.value.absent_count : 0))
 
 function notify(msg: string) {
   errorMessage.value = ''
@@ -99,7 +114,7 @@ function fmtTime(iso: string | number | null | undefined): string {
 async function loadAll() {
   if (!token.value) return
   try {
-    const [ov, zs, bs, pp, ds, ps, gs, ls, als, rels, tks] = await Promise.all([
+    const [ov, zs, bs, pp, ds, ps, gs, ls, als, rels, tks, cs] = await Promise.all([
       api.overview(),
       api.zones(),
       api.buildings(),
@@ -111,6 +126,7 @@ async function loadAll() {
       api.alerts(),
       api.otaReleases(),
       api.otaTasks(),
+      api.curfewStats(curfewFilter.value),
     ])
     overview.value = ov
     zones.value = zs
@@ -123,6 +139,7 @@ async function loadAll() {
     alerts.value = als
     otaReleases.value = rels
     otaTasks.value = tks
+    curfewStats.value = cs
 
     if (!buildingForm.value.zone_id && zs.length > 0) buildingForm.value.zone_id = zs[0].id
     if (!pairForm.value.building_id && bs.length > 0) pairForm.value.building_id = bs[0].id
@@ -245,6 +262,56 @@ function onPhotoSelected(ev: Event) {
   enrollPhoto.value = file
   if (enrollPreviewUrl.value) URL.revokeObjectURL(enrollPreviewUrl.value)
   enrollPreviewUrl.value = file ? URL.createObjectURL(file) : ''
+}
+
+async function loadCurfewStats() {
+  busy.value = true
+  try {
+    curfewStats.value = await api.curfewStats(curfewFilter.value)
+    notify('已完成宿舍晚归与连续未归统计分析')
+  } catch (err) {
+    notifyError(err)
+  } finally {
+    busy.value = false
+  }
+}
+
+function onBatchZipSelected(ev: Event) {
+  const input = ev.target as HTMLInputElement
+  batchZipFile.value = input.files?.[0] ?? null
+}
+
+function downloadCsvTemplate() {
+  const csv = '\uFEFFperson_no,name,gender,person_type,department,building_code,room_no,phone_masked,photo,group_name\n20260002,李明,M,STUDENT,计算机学院,E3,305,138****0002,20260002.jpg,东3栋学生组\n'
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = 'persons_template.csv'
+  a.click()
+  URL.revokeObjectURL(url)
+}
+
+async function submitBatchImport() {
+  if (!batchZipFile.value) {
+    notifyError(new Error('请先选择包含 CSV 与照片的 ZIP 压缩包'))
+    return
+  }
+  busy.value = true
+  try {
+    const fd = new FormData()
+    fd.append('file', batchZipFile.value)
+    if (batchDefaultBuildingId.value) fd.append('default_building_id', batchDefaultBuildingId.value)
+    if (batchDefaultGroupId.value) fd.append('default_group_id', batchDefaultGroupId.value)
+    const res = await api.batchImportPersons(fd)
+    batchImportResult.value = res
+    notify(`批量建档完成：总计 ${res.total} 条，成功 ${res.succeeded}，失败 ${res.failed}`)
+    await loadAll()
+  } catch (err) {
+    notifyError(err)
+  } finally {
+    busy.value = false
+  }
 }
 
 async function submitEnrollPerson() {
@@ -519,6 +586,10 @@ onUnmounted(() => {
         <span>总览与告警</span>
         <span v-if="unresolvedAlerts.length" class="badge badge-err">{{ unresolvedAlerts.length }}</span>
       </button>
+      <button type="button" class="nav-btn" :class="{ active: activeTab === 'curfew' }" @click="activeTab = 'curfew'">
+        <span>晚归与未归预警</span>
+        <span v-if="curfewBadgeCount" class="badge badge-warn">{{ curfewBadgeCount }}</span>
+      </button>
       <button type="button" class="nav-btn" :class="{ active: activeTab === 'devices' }" @click="activeTab = 'devices'">
         <span>楼栋与设备</span>
         <span v-if="pendingPairings.length" class="badge badge-warn">{{ pendingPairings.length }}</span>
@@ -637,6 +708,130 @@ onUnmounted(() => {
                 </tr>
                 <tr v-if="logs.length === 0">
                   <td colspan="7" style="color: var(--muted)">暂无通行流水</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 1.5: Dorm Curfew & Consecutive Absence Alerts -->
+      <section v-if="activeTab === 'curfew'">
+        <form class="card" style="margin-bottom: 1rem" @submit.prevent="loadCurfewStats">
+          <h2 style="margin-top: 0; font-size: 1.05rem">宿舍晚归 / 连续未归统计规则</h2>
+          <div style="display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: flex-end">
+            <div class="field" style="margin: 0; min-width: 130px">
+              <label for="cf-start">晚归起始时刻</label>
+              <input id="cf-start" v-model="curfewFilter.curfew_time" type="time" required />
+            </div>
+            <div class="field" style="margin: 0; min-width: 130px">
+              <label for="cf-end">次日截止时刻</label>
+              <input id="cf-end" v-model="curfewFilter.morning_time" type="time" required />
+            </div>
+            <div class="field" style="margin: 0; min-width: 120px">
+              <label for="cf-absent">连续未归天数</label>
+              <input id="cf-absent" v-model.number="curfewFilter.absent_days" type="number" min="1" max="30" required />
+            </div>
+            <div class="field" style="margin: 0; min-width: 120px">
+              <label for="cf-lookback">晚归回溯天数</label>
+              <input id="cf-lookback" v-model.number="curfewFilter.lookback_days" type="number" min="1" max="30" required />
+            </div>
+            <div class="field" style="margin: 0; min-width: 170px">
+              <label for="cf-bldg">筛选楼栋</label>
+              <select id="cf-bldg" v-model="curfewFilter.building_id">
+                <option value="">全部楼栋</option>
+                <option v-for="b in buildings" :key="b.id" :value="b.id">{{ b.name }}</option>
+              </select>
+            </div>
+            <button type="submit" class="btn btn-primary" :disabled="busy">立即统计分析</button>
+          </div>
+        </form>
+
+        <div v-if="curfewStats" class="grid-cards">
+          <div class="card">
+            <div style="color: var(--muted); font-size: 0.85rem">在校生样本数</div>
+            <div style="font-size: 1.75rem; font-weight: 700">{{ curfewStats.analyzed_students }}</div>
+          </div>
+          <div class="card">
+            <div style="color: var(--muted); font-size: 0.85rem">当前外出未归（最后刷脸为 OUT）</div>
+            <div style="font-size: 1.75rem; font-weight: 700; color: var(--warning)">{{ curfewStats.outside_now_count }}</div>
+          </div>
+          <div class="card">
+            <div style="color: var(--muted); font-size: 0.85rem">近 {{ curfewStats.lookback_days }} 天晚归人次</div>
+            <div style="font-size: 1.75rem; font-weight: 700; color: var(--warning)">{{ curfewStats.late_count }}</div>
+          </div>
+          <div class="card">
+            <div style="color: var(--muted); font-size: 0.85rem">连续未归预警（≥{{ curfewStats.absent_threshold }} 天）</div>
+            <div style="font-size: 1.75rem; font-weight: 700; color: var(--danger)">{{ curfewStats.absent_count }}</div>
+          </div>
+        </div>
+
+        <div class="card" style="margin-bottom: 1rem">
+          <h2 id="absent-caption" style="margin-top: 0; font-size: 1.05rem">连续未归 / 长期外出预警名单</h2>
+          <div tabindex="0" role="region" aria-labelledby="absent-caption" class="table-wrapper">
+            <table>
+              <thead>
+                <tr>
+                  <th>学号</th>
+                  <th>姓名</th>
+                  <th>楼栋 / 宿舍</th>
+                  <th>在寝推算状态</th>
+                  <th>最后进门 (IN)</th>
+                  <th>最后出门 (OUT)</th>
+                  <th>未归天数</th>
+                  <th>级别</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="a in curfewStats?.consecutive_absent ?? []" :key="a.person_uuid">
+                  <th>{{ a.person_no }}</th>
+                  <td data-label="姓名">{{ a.person_name }}</td>
+                  <td data-label="楼栋 / 宿舍">{{ a.building_name }} {{ a.room_no || '-' }}</td>
+                  <td data-label="在寝推算状态">{{ a.dorm_state }}</td>
+                  <td data-label="最后进门">{{ fmtTime(a.last_in_at) }}</td>
+                  <td data-label="最后出门">{{ fmtTime(a.last_out_at) }}</td>
+                  <td data-label="未归天数">{{ a.absent_days }} 天</td>
+                  <td data-label="级别">
+                    <span class="badge" :class="a.severity === 'CRITICAL' ? 'badge-err' : 'badge-warn'">{{ a.severity }}</span>
+                  </td>
+                </tr>
+                <tr v-if="!curfewStats || curfewStats.consecutive_absent.length === 0">
+                  <td colspan="8" style="color: var(--muted)">暂无连续未归预警学生</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2 id="late-caption" style="margin-top: 0; font-size: 1.05rem">
+            晚归通行明细 ({{ curfewStats?.curfew_time ?? '23:00' }} ~ 次日 {{ curfewStats?.morning_time ?? '05:30' }})
+          </h2>
+          <div tabindex="0" role="region" aria-labelledby="late-caption" class="table-wrapper">
+            <table>
+              <thead>
+                <tr>
+                  <th>归寝时间</th>
+                  <th>学号</th>
+                  <th>姓名</th>
+                  <th>楼栋 / 宿舍</th>
+                  <th>门禁终端</th>
+                  <th>晚归时长</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="l in curfewStats?.late_returns ?? []" :key="l.log_uuid">
+                  <th>{{ l.local_time_str }}</th>
+                  <td data-label="学号">{{ l.person_no || '-' }}</td>
+                  <td data-label="姓名">{{ l.person_name }}</td>
+                  <td data-label="楼栋 / 宿舍">{{ l.building_name }} {{ l.room_no || '-' }}</td>
+                  <td data-label="门禁终端">{{ l.device_code }} ({{ l.direction }})</td>
+                  <td data-label="晚归时长">
+                    <span class="badge badge-warn">晚归 {{ l.late_minutes }} 分钟</span>
+                  </td>
+                </tr>
+                <tr v-if="!curfewStats || curfewStats.late_returns.length === 0">
+                  <td colspan="6" style="color: var(--muted)">近期无晚归通行记录</td>
                 </tr>
               </tbody>
             </table>
@@ -798,7 +993,69 @@ onUnmounted(() => {
             <button type="submit" class="btn btn-primary" :disabled="busy">提取特征并下发门禁</button>
           </form>
 
-          <div class="card">
+          <form class="card" @submit.prevent="submitBatchImport">
+            <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; margin-bottom: 0.6rem">
+              <h2 style="margin: 0; font-size: 1.05rem">ZIP 照片 + CSV 批量建档导入</h2>
+              <button type="button" class="btn" @click="downloadCsvTemplate">下载 CSV 模板</button>
+            </div>
+            <p style="font-size: 0.82rem; color: var(--muted); margin-top: 0">
+              将 <code>persons.csv</code> 与人像照片（如 <code>20260002.jpg</code>）打包为 <code>.zip</code> 上传，系统自动校验性别策略并提取特征下发同步。
+            </p>
+            <div class="field">
+              <label for="b-default-bldg">默认归属楼栋（CSV 未填时生效）</label>
+              <select id="b-default-bldg" v-model="batchDefaultBuildingId">
+                <option value="">按 CSV 内 building_code 匹配</option>
+                <option v-for="b in buildings" :key="b.id" :value="b.id">{{ b.name }} ({{ b.code }} · {{ b.gender_policy }})</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="b-default-group">默认加入权限组（CSV 未填时生效）</label>
+              <select id="b-default-group" v-model="batchDefaultGroupId">
+                <option value="">暂不默认入组</option>
+                <option v-for="g in groups" :key="g.group_id" :value="g.group_id">{{ g.name }}</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="b-zip">选择 ZIP 压缩包</label>
+              <input id="b-zip" type="file" accept=".zip" required @change="onBatchZipSelected" />
+            </div>
+            <button type="submit" class="btn btn-primary" :disabled="busy">上传 ZIP 并批量提取建档</button>
+
+            <div v-if="batchImportResult" style="margin-top: 1rem">
+              <div style="font-size: 0.85rem; margin-bottom: 0.5rem">
+                导入结果：总计 <strong>{{ batchImportResult.total }}</strong>，
+                <span style="color: var(--success)">成功 {{ batchImportResult.succeeded }}</span>，
+                <span style="color: var(--danger)">失败 {{ batchImportResult.failed }}</span>
+              </div>
+              <div class="table-wrapper" style="max-height: 220px; overflow: auto">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>行</th>
+                      <th>学/工号</th>
+                      <th>姓名</th>
+                      <th>状态</th>
+                      <th>说明</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="r in batchImportResult.results" :key="`${r.row}-${r.person_no}`">
+                      <td>{{ r.row }}</td>
+                      <td>{{ r.person_no || '-' }}</td>
+                      <td>{{ r.name || '-' }}</td>
+                      <td>
+                        <span class="badge" :class="r.status === 'ok' ? 'badge-ok' : 'badge-err'">{{ r.status === 'ok' ? '成功' : '失败' }}</span>
+                      </td>
+                      <td>{{ r.error || '-' }}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </form>
+        </div>
+
+        <div class="card" style="margin-top: 1rem">
             <h2 id="persons-caption" style="margin-top: 0; font-size: 1.05rem">全校人员底库 ({{ persons.length }})</h2>
             <div tabindex="0" role="region" aria-labelledby="persons-caption" class="table-wrapper">
               <table>
@@ -833,7 +1090,6 @@ onUnmounted(() => {
               </table>
             </div>
           </div>
-        </div>
       </section>
 
       <!-- Tab 4: Access Groups & Schedules -->
