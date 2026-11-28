@@ -16,6 +16,7 @@ Environment=FACESENTINEL_PORT=8000
 Environment=FACESENTINEL_WS_PORT=8001
 Environment=FACESENTINEL_AUTO_CAMERA=1
 Environment=OMP_NUM_THREADS=2
+EnvironmentFile=-/opt/facesentinel/data/edge.env
 ExecStart=/opt/facesentinel/current/bin/facesentinel_app
 Restart=on-failure
 RestartSec=3

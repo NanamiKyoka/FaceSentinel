@@ -31,6 +31,14 @@ try {
     if ($html.StatusCode -ne 200 -or $html.Content -notmatch "FaceSentinel") {
         throw "Embedded Vue 3 index.html check failed"
     }
+    if ($html.Content -match 'src="(/assets/[^"]+\.js)"') {
+        $jsAsset = Invoke-WebRequest -Uri "$webRoot$($Matches[1])" -UseBasicParsing
+        if ($jsAsset.StatusCode -ne 200 -or $jsAsset.Headers["Content-Type"] -notmatch "javascript") {
+            throw "Embedded Vue 3 JS asset MIME check failed: $($jsAsset.Headers['Content-Type'])"
+        }
+    } else {
+        throw "Embedded Vue 3 index.html missing JS bundle reference"
+    }
     Write-Host "EMBEDDED VUE3 UI OK: bytes=$($html.Content.Length)"
 
     $login = Invoke-RestMethod -Uri "$base/admin/login" -Method Post -ContentType "application/json" -Body '{"username":"admin","password":"facesentinel123"}'

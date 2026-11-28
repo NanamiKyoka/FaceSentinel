@@ -12,6 +12,7 @@ SERVICES=(
     facesentinel-xvfb.service
     facesentinel-vnc.service
     facesentinel-app.service
+    facesentinel-updater.service
 )
 
 chmod +x "${SCRIPT_DIR}/init_camera.sh"
@@ -41,8 +42,8 @@ mkdir -p "${APP_ROOT}/data"
 echo "[FaceSentinel] 正在启动摄像头管线、虚拟显示与 VNC 服务..."
 systemctl start facesentinel-camera.service facesentinel-xvfb.service facesentinel-vnc.service
 
-echo "[FaceSentinel] 正在启动核心识别与 Web 服务..."
-systemctl start facesentinel-app.service
+echo "[FaceSentinel] 正在启动核心识别、OTA 守护与 Web 服务..."
+systemctl start facesentinel-app.service facesentinel-updater.service
 
 if command -v curl >/dev/null 2>&1; then
     for _ in $(seq 1 30); do

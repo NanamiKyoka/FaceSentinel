@@ -6,6 +6,7 @@ if [[ "${EUID}" -ne 0 ]]; then
 fi
 
 SERVICES=(
+    facesentinel-updater.service
     facesentinel-app.service
     facesentinel-vnc.service
     facesentinel-xvfb.service

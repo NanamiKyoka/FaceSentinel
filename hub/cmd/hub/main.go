@@ -30,6 +30,19 @@ func main() {
 	}
 	defer pool.Close()
 
+	var mqttProxyCloser interface{ Close() error }
+	if cfg.MQTTProxyListen != "" && cfg.MQTTProxyTarget != "" {
+		proxyCtx, proxyCancel := context.WithCancel(context.Background())
+		defer proxyCancel()
+		c, err := mqtt.StartTCPProxy(proxyCtx, cfg.MQTTProxyListen, cfg.MQTTProxyTarget)
+		if err != nil {
+			log.Printf("warning: mqtt tcp proxy failed on %s -> %s (%v)", cfg.MQTTProxyListen, cfg.MQTTProxyTarget, err)
+		} else {
+			mqttProxyCloser = c
+			defer mqttProxyCloser.Close()
+		}
+	}
+
 	var mqttClient *mqtt.Client
 	mqttClient, err = mqtt.NewClient(cfg.MQTTBroker, cfg.MQTTClientID, cfg.MQTTUsername, cfg.MQTTPassword, pool)
 	if err != nil {

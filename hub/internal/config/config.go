@@ -17,6 +17,8 @@ type Config struct {
 	StorageDir       string
 	DefaultAdminUser string
 	DefaultAdminPass string
+	MQTTProxyListen  string
+	MQTTProxyTarget  string
 }
 
 func Load() Config {
@@ -33,6 +35,8 @@ func Load() Config {
 		StorageDir:       storageDir,
 		DefaultAdminUser: envOr("HUB_ADMIN_USER", "admin"),
 		DefaultAdminPass: envOr("HUB_ADMIN_PASS", "facesentinel123"),
+		MQTTProxyListen:  envOr("HUB_MQTT_PROXY_LISTEN", ""),
+		MQTTProxyTarget:  envOr("HUB_MQTT_PROXY_TARGET", ""),
 	}
 }
 

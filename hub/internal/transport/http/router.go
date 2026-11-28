@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -136,12 +137,15 @@ func NewRouter(
 				c.JSON(http.StatusNotFound, gin.H{"detail": "not found"})
 				return
 			}
-			cleanPath := strings.TrimPrefix(filepath.ToSlash(filepath.Clean("/"+c.Request.URL.Path)), "/")
+			cleanPath := strings.TrimPrefix(path.Clean("/"+strings.TrimLeft(c.Request.URL.Path, "/")), "/")
 			if cleanPath != "" {
 				if f, err := distFS.Open(cleanPath); err == nil {
+					info, statErr := f.Stat()
 					_ = f.Close()
-					fileServer.ServeHTTP(c.Writer, c.Request)
-					return
+					if statErr == nil && !info.IsDir() {
+						fileServer.ServeHTTP(c.Writer, c.Request)
+						return
+					}
 				}
 			}
 			indexBytes, err := fs.ReadFile(distFS, "index.html")
@@ -808,11 +812,11 @@ func (s *Server) handleResolveAlert(c *gin.Context) {
 }
 
 func (s *Server) handleAdminSnapshot(c *gin.Context) {
-	rel := strings.TrimPrefix(filepath.Clean("/"+c.Param("filepath")), string(filepath.Separator))
-	abs := filepath.Join(s.storageDir, rel)
+	relSlash := strings.TrimPrefix(path.Clean("/"+strings.TrimLeft(c.Param("filepath"), "/")), "/")
+	abs := filepath.Join(s.storageDir, filepath.FromSlash(relSlash))
 	base, _ := filepath.Abs(s.storageDir)
 	target, _ := filepath.Abs(abs)
-	if !strings.HasPrefix(target, base) {
+	if target != base && !strings.HasPrefix(target, base+string(filepath.Separator)) {
 		c.Status(http.StatusForbidden)
 		return
 	}
