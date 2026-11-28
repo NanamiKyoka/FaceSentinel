@@ -39,6 +39,11 @@ qt_add_qml_module(facesentinel_app
         qml/views/RecordsView.qml
 )
 
+target_compile_definitions(facesentinel_app
+    PRIVATE
+        FACESENTINEL_APP_VERSION="${PROJECT_VERSION}"
+)
+
 target_include_directories(facesentinel_app
     PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src

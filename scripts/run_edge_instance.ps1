@@ -1,7 +1,9 @@
 param(
     [string]$Instance = "e3_in",
     [string]$HubUrl = "http://127.0.0.1:8080",
-    [string]$MqttBroker = "tcp://127.0.0.1:1883"
+    [string]$MqttBroker = "tcp://127.0.0.1:1883",
+    [string]$CameraSource = "",
+    [switch]$AutoCamera
 )
 
 $ErrorActionPreference = "Stop"
@@ -15,5 +17,11 @@ $env:PATH = "E:\ProgramFiles\Qt\6.11.0\msvc2022_64\bin;E:\ProgramFiles\vcpkg\ins
 $env:FACESENTINEL_MODELS_DIR = Join-Path $root "models"
 $env:FACESENTINEL_HUB_URL = $HubUrl
 $env:FACESENTINEL_MQTT_BROKER = $MqttBroker
+if ($CameraSource) {
+    $env:FACESENTINEL_CAMERA_SOURCE = $CameraSource
+    $env:FACESENTINEL_AUTO_CAMERA = "1"
+} elseif ($AutoCamera) {
+    $env:FACESENTINEL_AUTO_CAMERA = "1"
+}
 
 & $appExe "--instance=$Instance"

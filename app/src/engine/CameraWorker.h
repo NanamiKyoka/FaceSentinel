@@ -61,7 +61,12 @@ signals:
 
 private:
     void runLoop();
-    bool openCamera(cv::VideoCapture &cap, QString &sourceLabel);
+    bool openCamera(cv::VideoCapture &cap,
+                    cv::Mat &staticFrameOut,
+                    bool &isSimulatedOut,
+                    bool &isVideoFileOut,
+                    int &simFpsOut,
+                    QString &sourceLabel);
     void updateIspLut(const cv::Mat &frameBgr);
     void initAutoExposure();
     void updateAutoExposure(const cv::Mat &frameBgr);

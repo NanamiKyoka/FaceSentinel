@@ -123,7 +123,8 @@ void AppController::shutdown()
 
 QString AppController::appVersion() const
 {
-    return QStringLiteral("0.2.0");
+    const QString ver = QCoreApplication::applicationVersion();
+    return ver.isEmpty() ? QStringLiteral("0.3.0") : ver;
 }
 
 QString AppController::platformLabel() const

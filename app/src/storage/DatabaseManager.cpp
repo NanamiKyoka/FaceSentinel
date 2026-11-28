@@ -2,6 +2,7 @@
 
 #include <QByteArray>
 #include <QDateTime>
+#include <QDebug>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -16,9 +17,10 @@
 
 namespace {
 
-QString nonNullText(const QString &value, const QString &fallback = QString())
+QString nonNullText(const QString &value, const QString &fallback = QStringLiteral(""))
 {
-    return value.isNull() ? fallback : value;
+    const QString &chosen = value.isNull() ? fallback : value;
+    return chosen.isNull() ? QStringLiteral("") : chosen;
 }
 
 } // namespace
@@ -194,6 +196,7 @@ bool DatabaseManager::setStateValue(const QString &key, const QString &value)
     q.bindValue(QStringLiteral(":v"), value);
     if (!q.exec()) {
         m_lastError = q.lastError().text();
+        qWarning() << "setStateValue failed:" << m_lastError;
         return false;
     }
     return true;
@@ -608,6 +611,7 @@ bool DatabaseManager::recordOutboxLog(const QString &personUuid,
 
     if (!q.exec()) {
         m_lastError = q.lastError().text();
+        qWarning() << "recordOutboxLog failed:" << m_lastError;
         return false;
     }
 
@@ -718,6 +722,7 @@ bool DatabaseManager::recordOutboxAlert(const QString &alertType,
     q.bindValue(QStringLiteral(":ts"), occurredAtSec);
     if (!q.exec()) {
         m_lastError = q.lastError().text();
+        qWarning() << "recordOutboxAlert failed:" << m_lastError;
         return false;
     }
     return true;

@@ -2,9 +2,11 @@
 
 #include "engine/FaceEngine.h"
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
 
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
@@ -20,6 +22,36 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 #endif
+
+namespace {
+
+QString resolveMediaSource()
+{
+    if (QCoreApplication::instance()) {
+        const QStringList args = QCoreApplication::arguments();
+        for (int i = 1; i < args.size(); ++i) {
+            if (args[i].startsWith(QStringLiteral("--camera-source="))) {
+                return args[i].mid(16).trimmed();
+            }
+            if (args[i] == QStringLiteral("--camera-source") && (i + 1) < args.size()) {
+                return args[i + 1].trimmed();
+            }
+        }
+    }
+    return qEnvironmentVariable("FACESENTINEL_CAMERA_SOURCE").trimmed();
+}
+
+bool isImageExtension(const QString &path)
+{
+    const QString ext = QFileInfo(path).suffix().toLower();
+    return ext == QStringLiteral("jpg")
+        || ext == QStringLiteral("jpeg")
+        || ext == QStringLiteral("png")
+        || ext == QStringLiteral("bmp")
+        || ext == QStringLiteral("webp");
+}
+
+} // namespace
 
 CameraWorker::CameraWorker(FaceEngine *engine, QObject *parent)
     : QObject(parent)
@@ -295,8 +327,54 @@ void CameraWorker::updateAutoExposure(const cv::Mat &frameBgr)
 #endif
 }
 
-bool CameraWorker::openCamera(cv::VideoCapture &cap, QString &sourceLabel)
+bool CameraWorker::openCamera(cv::VideoCapture &cap,
+                              cv::Mat &staticFrameOut,
+                              bool &isSimulatedOut,
+                              bool &isVideoFileOut,
+                              int &simFpsOut,
+                              QString &sourceLabel)
 {
+    staticFrameOut.release();
+    isSimulatedOut = false;
+    isVideoFileOut = false;
+    bool fpsOk = false;
+    const int envFps = qEnvironmentVariableIntValue("FACESENTINEL_CAMERA_FPS", &fpsOk);
+    simFpsOut = fpsOk ? std::clamp(envFps, 1, 30) : 15;
+
+    const QString mediaSource = resolveMediaSource();
+    if (!mediaSource.isEmpty()) {
+        const QFileInfo fi(mediaSource);
+        if (isImageExtension(mediaSource)) {
+            const cv::Mat img = cv::imread(mediaSource.toStdString(), cv::IMREAD_COLOR);
+            if (!img.empty()) {
+                staticFrameOut = img;
+                isSimulatedOut = true;
+                sourceLabel = QStringLiteral("模拟图片: %1 (%2x%3)")
+                                  .arg(fi.fileName())
+                                  .arg(img.cols)
+                                  .arg(img.rows);
+                return true;
+            }
+            return false;
+        }
+        if (cap.open(mediaSource.toStdString(), cv::CAP_ANY)) {
+            isSimulatedOut = true;
+            isVideoFileOut = true;
+            const double rawFps = cap.get(cv::CAP_PROP_FPS);
+            if (!fpsOk && rawFps >= 1.0 && rawFps <= 60.0) {
+                simFpsOut = std::clamp(static_cast<int>(std::lround(rawFps)), 1, 30);
+            }
+            const int actualW = static_cast<int>(cap.get(cv::CAP_PROP_FRAME_WIDTH));
+            const int actualH = static_cast<int>(cap.get(cv::CAP_PROP_FRAME_HEIGHT));
+            sourceLabel = QStringLiteral("模拟视频: %1 (%2x%3)")
+                              .arg(fi.fileName())
+                              .arg(actualW)
+                              .arg(actualH);
+            return true;
+        }
+        return false;
+    }
+
     const QString customPipeline = qEnvironmentVariable("FACESENTINEL_CAMERA_PIPELINE");
     if (!customPipeline.isEmpty()) {
         if (cap.open(customPipeline.toStdString(), cv::CAP_GSTREAMER)) {
@@ -358,8 +436,12 @@ void CameraWorker::runLoop()
     emit statusChanged(QStringLiteral("正在打开摄像头..."));
 
     cv::VideoCapture cap;
+    cv::Mat staticFrame;
+    bool isSimulated = false;
+    bool isVideoFile = false;
+    int simFps = 15;
     QString sourceLabel;
-    if (!openCamera(cap, sourceLabel)) {
+    if (!openCamera(cap, staticFrame, isSimulated, isVideoFile, simFps, sourceLabel)) {
         emit statusChanged(QStringLiteral("未检测到可用摄像头设备"));
         m_running.store(false);
         emit runningChanged(false);
@@ -367,23 +449,46 @@ void CameraWorker::runLoop()
     }
 
     emit statusChanged(QStringLiteral("已连接: %1").arg(sourceLabel));
-    initAutoExposure();
+    if (!isSimulated) {
+        initAutoExposure();
+    }
 
     QElapsedTimer inferTimer;
     inferTimer.start();
 
-    const bool enableIspEnhance = qEnvironmentVariable("FACESENTINEL_ISP_ENHANCE", QStringLiteral("1")) != QStringLiteral("0");
+    const bool enableIspEnhance = !isSimulated
+        && (qEnvironmentVariable("FACESENTINEL_ISP_ENHANCE", QStringLiteral("1")) != QStringLiteral("0"));
+    const int simFrameDelayMs = std::max(15, 1000 / std::max(1, simFps));
 
     cv::Mat frame;
     cv::Mat enhanced;
     cv::Mat rgb;
     while (m_running.load()) {
-        if (!cap.read(frame) || frame.empty()) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(15));
-            continue;
+        if (!staticFrame.empty()) {
+            frame = staticFrame.clone();
+            std::this_thread::sleep_for(std::chrono::milliseconds(simFrameDelayMs));
+        } else {
+            if (!cap.read(frame) || frame.empty()) {
+                if (isVideoFile) {
+                    if (!cap.set(cv::CAP_PROP_POS_FRAMES, 0)) {
+                        const QString mediaSource = resolveMediaSource();
+                        cap.release();
+                        cap.open(mediaSource.toStdString(), cv::CAP_ANY);
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(simFrameDelayMs));
+                    continue;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(15));
+                continue;
+            }
+            if (isVideoFile) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(simFrameDelayMs));
+            }
         }
 
-        updateAutoExposure(frame);
+        if (!isSimulated) {
+            updateAutoExposure(frame);
+        }
 
         const cv::Mat *activeFrame = &frame;
 #ifdef Q_OS_LINUX

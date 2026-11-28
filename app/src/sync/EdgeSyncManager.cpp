@@ -7,6 +7,7 @@
 
 #include <MQTTAsync.h>
 
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QFile>
 #include <QHttpMultiPart>
@@ -142,9 +143,12 @@ void EdgeSyncManager::requestPairing()
         return;
     }
 
+    const QString ver = QCoreApplication::applicationVersion().isEmpty()
+        ? QStringLiteral("0.3.0")
+        : QCoreApplication::applicationVersion();
     QJsonObject payload;
     payload[QStringLiteral("hw_uid")] = m_identity->hwUid();
-    payload[QStringLiteral("app_version")] = QStringLiteral("0.2.0");
+    payload[QStringLiteral("app_version")] = ver;
 
     QNetworkRequest req(QUrl(m_identity->hubUrl() + QStringLiteral("/api/v1/edge/pair/request")));
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
@@ -295,7 +299,10 @@ void EdgeSyncManager::onTelemetryTick()
     obj[QStringLiteral("last_sync_seq")] = m_database->lastSyncSeq();
     obj[QStringLiteral("loaded_embeddings")] = m_engine ? m_engine->loadedEmbeddingCount() : 0;
     obj[QStringLiteral("outbox_pending")] = m_database->pendingOutboxCount();
-    obj[QStringLiteral("app_version")] = QStringLiteral("0.2.0");
+    const QString ver = QCoreApplication::applicationVersion().isEmpty()
+        ? QStringLiteral("0.3.0")
+        : QCoreApplication::applicationVersion();
+    obj[QStringLiteral("app_version")] = ver;
     publishMqttJson(QStringLiteral("campus/edge/%1/telemetry").arg(creds.deviceId), obj, 0, false);
 }
 

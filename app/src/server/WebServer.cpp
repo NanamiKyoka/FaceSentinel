@@ -267,6 +267,11 @@ void WebServer::setupRoutes()
                 obj[QStringLiteral("spoof_blocked_count")] = m_database->spoofBlockedCount();
                 obj[QStringLiteral("outbox_pending")] = m_database->pendingOutboxCount();
                 obj[QStringLiteral("last_sync_seq")] = m_database->lastSyncSeq();
+                obj[QStringLiteral("live_liveness_status")] = m_controllerObject->property("liveLivenessStatus").toString();
+                obj[QStringLiteral("live_liveness_text")] = m_controllerObject->property("liveLivenessText").toString();
+                obj[QStringLiteral("live_liveness_score")] = m_controllerObject->property("liveLivenessScore").toDouble();
+                obj[QStringLiteral("live_matched_name")] = m_controllerObject->property("liveMatchedName").toString();
+                obj[QStringLiteral("door_unlocked")] = m_controllerObject->property("doorUnlocked").toBool();
                 const double temp = m_monitor->cpuTempC();
                 obj[QStringLiteral("cpu_temp_c")] = temp >= 0.0 ? QJsonValue(temp) : QJsonValue(QJsonValue::Null);
                 body = jsonBytes(obj);

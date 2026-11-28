@@ -7,6 +7,11 @@ int main(int argc, char *argv[])
     QGuiApplication app(argc, argv);
     app.setOrganizationName(QStringLiteral("FaceSentinel"));
     app.setApplicationName(QStringLiteral("FaceSentinel Terminal"));
+#ifdef FACESENTINEL_APP_VERSION
+    app.setApplicationVersion(QStringLiteral(FACESENTINEL_APP_VERSION));
+#else
+    app.setApplicationVersion(QStringLiteral("0.3.0"));
+#endif
 
     QQmlApplicationEngine engine;
     QObject::connect(
