@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"strings"
 	"time"
 
 	"facesentinel/hub/internal/mqtt"
@@ -20,7 +21,18 @@ import (
 var (
 	ErrUnauthorizedDevice = errors.New("unauthorized device")
 	ErrPairingInvalid     = errors.New("invalid or expired pairing code")
+	ErrDeviceHasLogs      = errors.New("device has historical access logs; disable it instead")
 )
+
+type UpdateDeviceInput struct {
+	Name              *string    `json:"name"`
+	Direction         *string    `json:"direction"`
+	BuildingID        *uuid.UUID `json:"building_id"`
+	Status            *string    `json:"status"`
+	LivenessThreshold *float64   `json:"liveness_threshold"`
+	MatchThreshold    *float64   `json:"match_threshold"`
+	CooldownSec       *int       `json:"cooldown_sec"`
+}
 
 type DeviceAuth struct {
 	DeviceID   uuid.UUID
@@ -372,4 +384,101 @@ func (s *DeviceService) SendCommand(ctx context.Context, deviceID uuid.UUID, act
 		return fmt.Errorf("mqtt client unavailable")
 	}
 	return s.mqtt.PublishCommand(deviceID.String(), action, params, ttlSec)
+}
+
+func (s *DeviceService) UpdateDeviceConfig(ctx context.Context, deviceID uuid.UUID, in UpdateDeviceInput) (*Device, error) {
+	cur, err := s.GetDevice(ctx, deviceID)
+	if err != nil {
+		return nil, err
+	}
+
+	name := cur.Name
+	if in.Name != nil {
+		name = strings.TrimSpace(*in.Name)
+	}
+	direction := cur.Direction
+	if in.Direction != nil {
+		d := strings.ToUpper(strings.TrimSpace(*in.Direction))
+		if d != "IN" && d != "OUT" && d != "BOTH" {
+			return nil, fmt.Errorf("invalid direction: %s", d)
+		}
+		direction = d
+	}
+	buildingID := cur.BuildingID
+	if in.BuildingID != nil && *in.BuildingID != uuid.Nil {
+		buildingID = *in.BuildingID
+	}
+	status := cur.Status
+	if in.Status != nil {
+		st := strings.ToUpper(strings.TrimSpace(*in.Status))
+		if st != "ONLINE" && st != "OFFLINE" && st != "DISABLED" {
+			return nil, fmt.Errorf("invalid status: %s", st)
+		}
+		status = st
+	}
+	liveness := cur.LivenessThreshold
+	if in.LivenessThreshold != nil {
+		if *in.LivenessThreshold < 0.2 || *in.LivenessThreshold > 0.95 {
+			return nil, errors.New("liveness_threshold must be between 0.20 and 0.95")
+		}
+		liveness = *in.LivenessThreshold
+	}
+	match := cur.MatchThreshold
+	if in.MatchThreshold != nil {
+		if *in.MatchThreshold < 0.2 || *in.MatchThreshold > 0.85 {
+			return nil, errors.New("match_threshold must be between 0.20 and 0.85")
+		}
+		match = *in.MatchThreshold
+	}
+	cooldown := cur.CooldownSec
+	if in.CooldownSec != nil {
+		if *in.CooldownSec < 1 || *in.CooldownSec > 60 {
+			return nil, errors.New("cooldown_sec must be between 1 and 60")
+		}
+		cooldown = *in.CooldownSec
+	}
+
+	_, err = s.pool.Exec(ctx,
+		`UPDATE devices
+		 SET name = $1, direction = $2, building_id = $3, status = $4,
+		     liveness_threshold = $5, match_threshold = $6, cooldown_sec = $7, updated_at = NOW()
+		 WHERE device_id = $8`,
+		name, direction, buildingID, status, liveness, match, cooldown, deviceID,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	updated, err := s.GetDevice(ctx, deviceID)
+	if err != nil {
+		return nil, err
+	}
+
+	if s.mqtt != nil && s.mqtt.IsConnected() && status != "DISABLED" {
+		_ = s.mqtt.PublishCommand(deviceID.String(), "UPDATE_CONFIG", map[string]any{
+			"liveness_threshold": updated.LivenessThreshold,
+			"match_threshold":    updated.MatchThreshold,
+			"cooldown_sec":       updated.CooldownSec,
+		}, 120)
+	}
+	return updated, nil
+}
+
+func (s *DeviceService) DeleteDevice(ctx context.Context, deviceID uuid.UUID) error {
+	var hasLogs bool
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM access_logs WHERE device_id = $1)`, deviceID).Scan(&hasLogs); err != nil {
+		return err
+	}
+	if hasLogs {
+		return ErrDeviceHasLogs
+	}
+	_, _ = s.pool.Exec(ctx, `UPDATE device_pairing_sessions SET device_id = NULL WHERE device_id = $1`, deviceID)
+	tag, err := s.pool.Exec(ctx, `DELETE FROM devices WHERE device_id = $1`, deviceID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return pgx.ErrNoRows
+	}
+	return nil
 }

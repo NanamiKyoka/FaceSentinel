@@ -1,7 +1,9 @@
 package service
 
 import (
+	"bytes"
 	"context"
+	"encoding/csv"
 	"fmt"
 	"strconv"
 	"strings"
@@ -235,4 +237,49 @@ func (s *AuditService) GetCurfewStats(ctx context.Context, q CurfewQuery) (*Curf
 		LateReturns:       lateList,
 		ConsecutiveAbsent: absentList,
 	}, nil
+}
+
+func (s *AuditService) ExportCurfewCSV(ctx context.Context, q CurfewQuery) ([]byte, error) {
+	stats, err := s.GetCurfewStats(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	loc := loadLocalZone()
+	var buf bytes.Buffer
+	buf.WriteString("\xEF\xBB\xBF")
+	w := csv.NewWriter(&buf)
+	_ = w.Write([]string{"预警类别", "级别", "学号", "姓名", "楼栋", "宿舍号", "记录时间/最近进门", "详情/超出分钟/未归天数"})
+	for _, lr := range stats.LateReturns {
+		_ = w.Write([]string{
+			"晚归",
+			"WARN",
+			lr.PersonNo,
+			lr.PersonName,
+			lr.BuildingName,
+			lr.RoomNo,
+			lr.LocalTimeStr,
+			fmt.Sprintf("%s 门禁 · 晚归 %d 分钟", lr.DeviceCode, lr.LateMinutes),
+		})
+	}
+	for _, ab := range stats.ConsecutiveAbsent {
+		lastIn := "无记录"
+		if ab.LastInAt != nil {
+			lastIn = ab.LastInAt.In(loc).Format("2006-01-02 15:04:05")
+		}
+		_ = w.Write([]string{
+			"连续未归",
+			ab.Severity,
+			ab.PersonNo,
+			ab.PersonName,
+			ab.BuildingName,
+			ab.RoomNo,
+			lastIn,
+			fmt.Sprintf("状态 %s · 已 %d 天未归", ab.DormState, ab.AbsentDays),
+		})
+	}
+	w.Flush()
+	if err := w.Error(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }

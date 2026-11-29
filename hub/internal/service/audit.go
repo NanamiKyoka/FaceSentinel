@@ -1,10 +1,15 @@
 package service
 
 import (
+	"bytes"
 	"context"
+	"encoding/csv"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -168,21 +173,68 @@ func (s *AuditService) IngestAlertsBatch(ctx context.Context, auth DeviceAuth, i
 	return accepted, nil
 }
 
+type LogFilter struct {
+	Limit     int
+	DeviceID  *uuid.UUID
+	EventType string
+	Direction string
+	Keyword   string
+	Since     *time.Time
+	Until     *time.Time
+}
+
 func (s *AuditService) ListRecentLogs(ctx context.Context, limit int) ([]AccessLogView, error) {
-	if limit <= 0 || limit > 500 {
+	return s.ListRecentLogsFiltered(ctx, LogFilter{Limit: limit})
+}
+
+func (s *AuditService) ListRecentLogsFiltered(ctx context.Context, f LogFilter) ([]AccessLogView, error) {
+	limit := f.Limit
+	if limit <= 0 || limit > 2000 {
 		limit = 100
 	}
-	rows, err := s.pool.Query(ctx,
-		`SELECT l.log_uuid, l.device_id, d.device_code, b.name, l.person_uuid, l.person_name_snap,
+	query := `SELECT l.log_uuid, l.device_id, d.device_code, b.name, l.person_uuid, l.person_name_snap,
 		        l.direction, l.event_type, l.liveness_status, l.liveness_score, l.similarity_score,
 		        l.snapshot_path, l.occurred_at
 		 FROM access_logs l
 		 INNER JOIN devices d ON d.device_id = l.device_id
 		 INNER JOIN buildings b ON b.id = d.building_id
-		 ORDER BY l.occurred_at DESC
-		 LIMIT $1`,
-		limit,
-	)
+		 WHERE 1=1`
+	var args []any
+	idx := 1
+	if f.DeviceID != nil {
+		query += ` AND l.device_id = $` + strconv.Itoa(idx)
+		args = append(args, *f.DeviceID)
+		idx++
+	}
+	if et := strings.ToUpper(strings.TrimSpace(f.EventType)); et != "" {
+		query += ` AND l.event_type = $` + strconv.Itoa(idx)
+		args = append(args, et)
+		idx++
+	}
+	if dir := strings.ToUpper(strings.TrimSpace(f.Direction)); dir != "" {
+		query += ` AND l.direction = $` + strconv.Itoa(idx)
+		args = append(args, dir)
+		idx++
+	}
+	if kw := strings.TrimSpace(f.Keyword); kw != "" {
+		query += ` AND (l.person_name_snap ILIKE $` + strconv.Itoa(idx) + ` OR d.device_code ILIKE $` + strconv.Itoa(idx) + ` OR b.name ILIKE $` + strconv.Itoa(idx) + `)`
+		args = append(args, "%"+kw+"%")
+		idx++
+	}
+	if f.Since != nil {
+		query += ` AND l.occurred_at >= $` + strconv.Itoa(idx)
+		args = append(args, *f.Since)
+		idx++
+	}
+	if f.Until != nil {
+		query += ` AND l.occurred_at <= $` + strconv.Itoa(idx)
+		args = append(args, *f.Until)
+		idx++
+	}
+	query += ` ORDER BY l.occurred_at DESC LIMIT $` + strconv.Itoa(idx)
+	args = append(args, limit)
+
+	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -201,6 +253,39 @@ func (s *AuditService) ListRecentLogs(ctx context.Context, limit int) ([]AccessL
 		out = append(out, v)
 	}
 	return out, rows.Err()
+}
+
+func (s *AuditService) ExportLogsCSV(ctx context.Context, f LogFilter) ([]byte, error) {
+	if f.Limit <= 0 {
+		f.Limit = 2000
+	}
+	items, err := s.ListRecentLogsFiltered(ctx, f)
+	if err != nil {
+		return nil, err
+	}
+	loc := loadLocalZone()
+	var buf bytes.Buffer
+	buf.WriteString("\xEF\xBB\xBF")
+	w := csv.NewWriter(&buf)
+	_ = w.Write([]string{"发生时间", "设备编号", "所属楼栋", "人员姓名", "方向", "事件类型", "活体状态", "活体分数", "相似度"})
+	for _, it := range items {
+		_ = w.Write([]string{
+			it.OccurredAt.In(loc).Format("2006-01-02 15:04:05"),
+			it.DeviceCode,
+			it.BuildingName,
+			it.PersonName,
+			it.Direction,
+			it.EventType,
+			it.LivenessStatus,
+			fmt.Sprintf("%.4f", it.LivenessScore),
+			fmt.Sprintf("%.4f", it.SimilarityScore),
+		})
+	}
+	w.Flush()
+	if err := w.Error(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 func (s *AuditService) GetOverview(ctx context.Context) (*OverviewStats, error) {

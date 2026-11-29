@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 
 	"facesentinel/hub/internal/extractor"
@@ -84,6 +86,33 @@ type EnrollInput struct {
 	PhotoBytes     []byte
 }
 
+type PersonFilter struct {
+	Limit      int
+	Keyword    string
+	BuildingID *uuid.UUID
+	Status     string
+}
+
+type UpdatePersonInput struct {
+	Name           string
+	Gender         string
+	PhoneMasked    string
+	Department     string
+	PersonType     string
+	HomeBuildingID *uuid.UUID
+	RoomNo         string
+	Status         string
+}
+
+type EmbeddingView struct {
+	EmbeddingUUID   uuid.UUID `json:"embedding_uuid"`
+	ModelVersion    string    `json:"model_version"`
+	Dim             int       `json:"dim"`
+	QualityScore    float64   `json:"quality_score"`
+	SourcePhotoPath string    `json:"source_photo_path"`
+	CreatedAt       time.Time `json:"created_at"`
+}
+
 type PersonService struct {
 	pool       *pgxpool.Pool
 	extractor  *extractor.Client
@@ -101,19 +130,40 @@ func NewPersonService(pool *pgxpool.Pool, ext *extractor.Client, mqttClient *mqt
 }
 
 func (s *PersonService) ListPersons(ctx context.Context, limit int) ([]Person, error) {
+	return s.ListPersonsFiltered(ctx, PersonFilter{Limit: limit})
+}
+
+func (s *PersonService) ListPersonsFiltered(ctx context.Context, f PersonFilter) ([]Person, error) {
+	limit := f.Limit
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
-	rows, err := s.pool.Query(ctx,
-		`SELECT p.person_uuid, p.person_no, p.name, p.gender, p.phone_masked, p.department,
+	query := `SELECT p.person_uuid, p.person_no, p.name, p.gender, p.phone_masked, p.department,
 		        p.person_type, p.home_building_id, p.room_no, p.status, p.updated_at,
 		        (SELECT COUNT(*) FROM face_embeddings e WHERE e.person_uuid = p.person_uuid AND e.is_deleted = FALSE) AS emb_count
 		 FROM persons p
-		 WHERE p.is_deleted = FALSE
-		 ORDER BY p.updated_at DESC
-		 LIMIT $1`,
-		limit,
-	)
+		 WHERE p.is_deleted = FALSE`
+	var args []any
+	idx := 1
+	if kw := strings.TrimSpace(f.Keyword); kw != "" {
+		query += ` AND (p.person_no ILIKE $` + strconv.Itoa(idx) + ` OR p.name ILIKE $` + strconv.Itoa(idx) + ` OR p.room_no ILIKE $` + strconv.Itoa(idx) + `)`
+		args = append(args, "%"+kw+"%")
+		idx++
+	}
+	if f.BuildingID != nil {
+		query += ` AND p.home_building_id = $` + strconv.Itoa(idx)
+		args = append(args, *f.BuildingID)
+		idx++
+	}
+	if st := strings.ToUpper(strings.TrimSpace(f.Status)); st != "" {
+		query += ` AND p.status = $` + strconv.Itoa(idx)
+		args = append(args, st)
+		idx++
+	}
+	query += ` ORDER BY p.updated_at DESC LIMIT $` + strconv.Itoa(idx)
+	args = append(args, limit)
+
+	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -301,6 +351,227 @@ func (s *PersonService) DeletePerson(ctx context.Context, personUUID uuid.UUID) 
 	return nil
 }
 
+func (s *PersonService) UpdatePerson(ctx context.Context, personUUID uuid.UUID, in UpdatePersonInput) (*Person, error) {
+	gender := strings.ToUpper(strings.TrimSpace(in.Gender))
+	if gender == "" {
+		gender = "U"
+	}
+	if gender != "M" && gender != "F" && gender != "U" {
+		return nil, fmt.Errorf("invalid gender: %s", in.Gender)
+	}
+	personType := strings.ToUpper(strings.TrimSpace(in.PersonType))
+	if personType == "" {
+		personType = "STUDENT"
+	}
+	status := strings.ToUpper(strings.TrimSpace(in.Status))
+	if status == "" {
+		status = "ACTIVE"
+	}
+	if status != "ACTIVE" && status != "SUSPENDED" && status != "GRADUATED" {
+		return nil, fmt.Errorf("invalid status: %s", in.Status)
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+
+	if err := s.validateGenderPolicy(ctx, tx, gender, in.HomeBuildingID, nil); err != nil {
+		return nil, err
+	}
+	groupRows, err := tx.Query(ctx, `SELECT group_id FROM group_members WHERE person_uuid = $1`, personUUID)
+	if err != nil {
+		return nil, err
+	}
+	var groupIDs []uuid.UUID
+	for groupRows.Next() {
+		var gid uuid.UUID
+		if err := groupRows.Scan(&gid); err != nil {
+			groupRows.Close()
+			return nil, err
+		}
+		groupIDs = append(groupIDs, gid)
+	}
+	groupRows.Close()
+	for _, gid := range groupIDs {
+		gidCopy := gid
+		if err := s.validateGenderPolicy(ctx, tx, gender, nil, &gidCopy); err != nil {
+			return nil, err
+		}
+	}
+
+	var p Person
+	err = tx.QueryRow(ctx,
+		`UPDATE persons
+		 SET name = $1,
+		     gender = $2,
+		     phone_masked = $3,
+		     department = $4,
+		     person_type = $5,
+		     home_building_id = $6,
+		     room_no = $7,
+		     status = $8,
+		     updated_at = NOW()
+		 WHERE person_uuid = $9 AND is_deleted = FALSE
+		 RETURNING person_uuid, person_no, name, gender, phone_masked, department, person_type, home_building_id, room_no, status, updated_at`,
+		strings.TrimSpace(in.Name), gender, strings.TrimSpace(in.PhoneMasked), strings.TrimSpace(in.Department),
+		personType, in.HomeBuildingID, strings.TrimSpace(in.RoomNo), status, personUUID,
+	).Scan(
+		&p.PersonUUID, &p.PersonNo, &p.Name, &p.Gender, &p.PhoneMasked, &p.Department,
+		&p.PersonType, &p.HomeBuildingID, &p.RoomNo, &p.Status, &p.UpdatedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	op := "UPSERT"
+	if status != "ACTIVE" {
+		op = "DELETE"
+	}
+	scopes, latestSeq, err := s.appendPersonSyncLogs(ctx, tx, p.PersonUUID, op)
+	if err != nil {
+		return nil, err
+	}
+	_, _ = tx.Exec(ctx, `UPDATE persons SET sync_seq = $1 WHERE person_uuid = $2`, latestSeq, p.PersonUUID)
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	s.notifyScopes(scopes, latestSeq, "PERSON_UPDATE")
+
+	_ = s.pool.QueryRow(ctx,
+		`SELECT COUNT(*) FROM face_embeddings WHERE person_uuid = $1 AND is_deleted = FALSE`,
+		p.PersonUUID,
+	).Scan(&p.EmbeddingCount)
+	return &p, nil
+}
+
+func (s *PersonService) ListPersonEmbeddings(ctx context.Context, personUUID uuid.UUID) ([]EmbeddingView, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT embedding_uuid, model_version, dim, quality_score, source_photo_path, created_at
+		 FROM face_embeddings
+		 WHERE person_uuid = $1 AND is_deleted = FALSE
+		 ORDER BY created_at DESC`,
+		personUUID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]EmbeddingView, 0)
+	for rows.Next() {
+		var ev EmbeddingView
+		if err := rows.Scan(&ev.EmbeddingUUID, &ev.ModelVersion, &ev.Dim, &ev.QualityScore, &ev.SourcePhotoPath, &ev.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, ev)
+	}
+	return out, rows.Err()
+}
+
+func (s *PersonService) AddPersonEmbedding(ctx context.Context, personUUID uuid.UUID, filename string, photoBytes []byte) (*EmbeddingView, error) {
+	var exists bool
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM persons WHERE person_uuid = $1 AND is_deleted = FALSE)`, personUUID).Scan(&exists); err != nil {
+		return nil, err
+	}
+	if !exists {
+		return nil, pgx.ErrNoRows
+	}
+
+	extRes, err := s.extractor.ExtractFeature(ctx, filename, photoBytes)
+	if err != nil {
+		return nil, err
+	}
+	vecBytes, err := base64.StdEncoding.DecodeString(extRes.VectorB64)
+	if err != nil {
+		return nil, fmt.Errorf("decode vector_b64: %w", err)
+	}
+
+	embID := uuid.New()
+	photosDir := filepath.Join(s.storageDir, "photos")
+	if err := os.MkdirAll(photosDir, 0o755); err != nil {
+		return nil, err
+	}
+	photoRelPath := filepath.ToSlash(filepath.Join("photos", fmt.Sprintf("%s_%s.jpg", personUUID.String(), embID.String()[:8])))
+	if err := os.WriteFile(filepath.Join(s.storageDir, photoRelPath), photoBytes, 0o644); err != nil {
+		return nil, err
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+
+	var ev EmbeddingView
+	err = tx.QueryRow(ctx,
+		`INSERT INTO face_embeddings (embedding_uuid, person_uuid, model_version, dim, vector_blob, quality_score, source_photo_path, is_deleted)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, FALSE)
+		 RETURNING embedding_uuid, model_version, dim, quality_score, source_photo_path, created_at`,
+		embID, personUUID, extRes.ModelVersion, extRes.Dim, vecBytes, extRes.QualityScore, photoRelPath,
+	).Scan(&ev.EmbeddingUUID, &ev.ModelVersion, &ev.Dim, &ev.QualityScore, &ev.SourcePhotoPath, &ev.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+
+	scopes, latestSeq, err := s.appendPersonSyncLogs(ctx, tx, personUUID, "UPSERT")
+	if err != nil {
+		return nil, err
+	}
+	_, _ = tx.Exec(ctx, `UPDATE face_embeddings SET sync_seq = $1 WHERE embedding_uuid = $2`, latestSeq, embID)
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	s.notifyScopes(scopes, latestSeq, "EMBEDDING_ADD")
+	return &ev, nil
+}
+
+func (s *PersonService) DeletePersonEmbedding(ctx context.Context, personUUID, embeddingUUID uuid.UUID) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	var activeCount int
+	if err := tx.QueryRow(ctx,
+		`SELECT COUNT(*) FROM face_embeddings WHERE person_uuid = $1 AND is_deleted = FALSE`,
+		personUUID,
+	).Scan(&activeCount); err != nil {
+		return err
+	}
+	if activeCount <= 1 {
+		return errors.New("at least one active face embedding must remain")
+	}
+
+	tag, err := tx.Exec(ctx,
+		`UPDATE face_embeddings SET is_deleted = TRUE, updated_at = NOW()
+		 WHERE embedding_uuid = $1 AND person_uuid = $2 AND is_deleted = FALSE`,
+		embeddingUUID, personUUID,
+	)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return pgx.ErrNoRows
+	}
+
+	scopes, latestSeq, err := s.appendPersonSyncLogs(ctx, tx, personUUID, "UPSERT")
+	if err != nil {
+		return err
+	}
+	_, _ = tx.Exec(ctx, `UPDATE face_embeddings SET sync_seq = $1 WHERE embedding_uuid = $2`, latestSeq, embeddingUUID)
+
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	s.notifyScopes(scopes, latestSeq, "EMBEDDING_DELETE")
+	return nil
+}
+
 func (s *PersonService) CreateAccessGroup(ctx context.Context, name, scopeType string, defaultSchedule json.RawMessage) (*AccessGroup, error) {
 	if scopeType == "" {
 		scopeType = "BUILDING"
@@ -374,6 +645,129 @@ func (s *PersonService) BindGroupTarget(ctx context.Context, groupID uuid.UUID, 
 	}
 
 	s.notifyScopes([]syncScope{{ScopeType: targetType, ScopeID: targetID}}, latestSeq, "ACL_TARGET_BOUND")
+	return nil
+}
+
+func (s *PersonService) UnbindGroupTarget(ctx context.Context, groupID, targetRowID uuid.UUID) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	var sc syncScope
+	err = tx.QueryRow(ctx,
+		`DELETE FROM group_devices WHERE group_id = $1 AND id = $2 RETURNING target_type, target_id`,
+		groupID, targetRowID,
+	).Scan(&sc.ScopeType, &sc.ScopeID)
+	if err != nil {
+		return err
+	}
+
+	mRows, err := tx.Query(ctx, `SELECT person_uuid FROM group_members WHERE group_id = $1`, groupID)
+	if err != nil {
+		return err
+	}
+	var members []uuid.UUID
+	for mRows.Next() {
+		var pu uuid.UUID
+		if err := mRows.Scan(&pu); err != nil {
+			mRows.Close()
+			return err
+		}
+		members = append(members, pu)
+	}
+	mRows.Close()
+
+	var latestSeq int64
+	for _, pu := range members {
+		err = tx.QueryRow(ctx,
+			`INSERT INTO sync_change_log (entity_type, entity_uuid, op, scope_type, scope_id)
+			 VALUES ('PERSON', $1, 'DELETE', $2, $3) RETURNING sync_seq`,
+			pu, sc.ScopeType, sc.ScopeID,
+		).Scan(&latestSeq)
+		if err != nil {
+			return err
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	if len(members) > 0 {
+		s.notifyScopes([]syncScope{sc}, latestSeq, "ACL_TARGET_UNBOUND")
+	}
+	return nil
+}
+
+func (s *PersonService) DeleteGroup(ctx context.Context, groupID uuid.UUID) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	tRows, err := tx.Query(ctx, `SELECT target_type, target_id FROM group_devices WHERE group_id = $1`, groupID)
+	if err != nil {
+		return err
+	}
+	var scopes []syncScope
+	for tRows.Next() {
+		var sc syncScope
+		if err := tRows.Scan(&sc.ScopeType, &sc.ScopeID); err != nil {
+			tRows.Close()
+			return err
+		}
+		scopes = append(scopes, sc)
+	}
+	tRows.Close()
+
+	mRows, err := tx.Query(ctx, `SELECT person_uuid FROM group_members WHERE group_id = $1`, groupID)
+	if err != nil {
+		return err
+	}
+	var members []uuid.UUID
+	for mRows.Next() {
+		var pu uuid.UUID
+		if err := mRows.Scan(&pu); err != nil {
+			mRows.Close()
+			return err
+		}
+		members = append(members, pu)
+	}
+	mRows.Close()
+
+	tag, err := tx.Exec(ctx, `DELETE FROM access_groups WHERE group_id = $1`, groupID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return pgx.ErrNoRows
+	}
+
+	if len(scopes) == 0 && len(members) > 0 {
+		scopes = []syncScope{{ScopeType: "GLOBAL"}}
+	}
+	var latestSeq int64
+	for _, pu := range members {
+		for _, sc := range scopes {
+			err = tx.QueryRow(ctx,
+				`INSERT INTO sync_change_log (entity_type, entity_uuid, op, scope_type, scope_id)
+				 VALUES ('PERSON', $1, 'DELETE', $2, $3) RETURNING sync_seq`,
+				pu, sc.ScopeType, sc.ScopeID,
+			).Scan(&latestSeq)
+			if err != nil {
+				return err
+			}
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	if len(members) > 0 {
+		s.notifyScopes(scopes, latestSeq, "GROUP_DELETE")
+	}
 	return nil
 }
 

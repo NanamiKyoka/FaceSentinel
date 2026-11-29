@@ -102,6 +102,8 @@ func NewRouter(
 		admin.POST("/buildings", s.handleCreateBuilding)
 
 		admin.GET("/devices", s.handleListDevices)
+		admin.PATCH("/devices/:device_id", s.handleUpdateDevice)
+		admin.DELETE("/devices/:device_id", s.handleDeleteDevice)
 		admin.GET("/devices/pairing", s.handleListPendingPairings)
 		admin.POST("/devices/pair/approve", s.handleApprovePairing)
 		admin.POST("/devices/:device_id/command", s.handleDeviceCommand)
@@ -109,19 +111,27 @@ func NewRouter(
 		admin.GET("/persons", s.handleListPersons)
 		admin.POST("/persons/enroll", s.handleEnrollPerson)
 		admin.POST("/persons/batch-import", s.handleBatchImportPersons)
+		admin.PUT("/persons/:person_uuid", s.handleUpdatePerson)
 		admin.DELETE("/persons/:person_uuid", s.handleDeletePerson)
 		admin.GET("/persons/:person_uuid/photo", s.handlePersonPhoto)
+		admin.GET("/persons/:person_uuid/embeddings", s.handleListPersonEmbeddings)
+		admin.POST("/persons/:person_uuid/embeddings", s.handleAddPersonEmbedding)
+		admin.DELETE("/persons/:person_uuid/embeddings/:embedding_uuid", s.handleDeletePersonEmbedding)
 
 		admin.GET("/dorm/curfew-stats", s.handleDormCurfewStats)
+		admin.GET("/dorm/curfew-stats/export", s.handleDormCurfewExport)
 
 		admin.GET("/groups", s.handleListGroups)
 		admin.POST("/groups", s.handleCreateGroup)
+		admin.DELETE("/groups/:group_id", s.handleDeleteGroup)
 		admin.GET("/groups/:group_id/details", s.handleGroupDetails)
 		admin.POST("/groups/:group_id/targets", s.handleBindGroupTarget)
+		admin.DELETE("/groups/:group_id/targets/:target_id", s.handleUnbindGroupTarget)
 		admin.POST("/groups/:group_id/members", s.handleAddGroupMember)
 		admin.DELETE("/groups/:group_id/members/:person_uuid", s.handleRemoveGroupMember)
 
 		admin.GET("/logs", s.handleListLogs)
+		admin.GET("/logs/export", s.handleExportLogs)
 		admin.GET("/alerts", s.handleListAlerts)
 		admin.POST("/alerts/:alert_uuid/resolve", s.handleResolveAlert)
 		admin.GET("/snapshots/*filepath", s.handleAdminSnapshot)
@@ -375,6 +385,51 @@ func (s *Server) handleDeviceCommand(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"dispatched": true})
 }
 
+func (s *Server) handleUpdateDevice(c *gin.Context) {
+	devID, err := uuid.Parse(c.Param("device_id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"detail": "invalid device_id"})
+		return
+	}
+	var req service.UpdateDeviceInput
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"detail": err.Error()})
+		return
+	}
+	updated, err := s.device.UpdateDeviceConfig(c.Request.Context(), devID, req)
+	if errors.Is(err, pgx.ErrNoRows) {
+		c.JSON(http.StatusNotFound, gin.H{"detail": "device not found"})
+		return
+	}
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"detail": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, updated)
+}
+
+func (s *Server) handleDeleteDevice(c *gin.Context) {
+	devID, err := uuid.Parse(c.Param("device_id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"detail": "invalid device_id"})
+		return
+	}
+	err = s.device.DeleteDevice(c.Request.Context(), devID)
+	if errors.Is(err, service.ErrDeviceHasLogs) {
+		c.JSON(http.StatusConflict, gin.H{"detail": err.Error()})
+		return
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		c.JSON(http.StatusNotFound, gin.H{"detail": "device not found"})
+		return
+	}
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"detail": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"deleted": devID})
+}
+
 func (s *Server) handleListZones(c *gin.Context) {
 	list, err := s.space.ListZones(c.Request.Context())
 	if err != nil {
@@ -433,7 +488,21 @@ func (s *Server) handleCreateBuilding(c *gin.Context) {
 
 func (s *Server) handleListPersons(c *gin.Context) {
 	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "100"))
-	list, err := s.person.ListPersons(c.Request.Context(), limit)
+	var bldgID *uuid.UUID
+	if raw := strings.TrimSpace(c.Query("building_id")); raw != "" {
+		id, err := uuid.Parse(raw)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"detail": "invalid building_id"})
+			return
+		}
+		bldgID = &id
+	}
+	list, err := s.person.ListPersonsFiltered(c.Request.Context(), service.PersonFilter{
+		Limit:      limit,
+		Keyword:    c.Query("keyword"),
+		BuildingID: bldgID,
+		Status:     c.Query("status"),
+	})
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"detail": err.Error()})
 		return
@@ -576,31 +645,182 @@ func (s *Server) handleBatchImportPersons(c *gin.Context) {
 	c.JSON(http.StatusOK, res)
 }
 
-func (s *Server) handleDormCurfewStats(c *gin.Context) {
+func parseCurfewQuery(c *gin.Context) (service.CurfewQuery, error) {
 	absentDays, _ := strconv.Atoi(c.DefaultQuery("absent_days", "2"))
 	lookbackDays, _ := strconv.Atoi(c.DefaultQuery("lookback_days", "7"))
 	var bldgID *uuid.UUID
 	if raw := strings.TrimSpace(c.Query("building_id")); raw != "" {
 		id, err := uuid.Parse(raw)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"detail": "invalid building_id"})
-			return
+			return service.CurfewQuery{}, errors.New("invalid building_id")
 		}
 		bldgID = &id
 	}
-
-	stats, err := s.audit.GetCurfewStats(c.Request.Context(), service.CurfewQuery{
+	return service.CurfewQuery{
 		CurfewTime:   c.DefaultQuery("curfew_time", "23:00"),
 		MorningTime:  c.DefaultQuery("morning_time", "05:30"),
 		AbsentDays:   absentDays,
 		LookbackDays: lookbackDays,
 		BuildingID:   bldgID,
-	})
+	}, nil
+}
+
+func (s *Server) handleDormCurfewStats(c *gin.Context) {
+	q, err := parseCurfewQuery(c)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"detail": err.Error()})
+		return
+	}
+	stats, err := s.audit.GetCurfewStats(c.Request.Context(), q)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"detail": err.Error()})
 		return
 	}
 	c.JSON(http.StatusOK, stats)
+}
+
+func (s *Server) handleDormCurfewExport(c *gin.Context) {
+	q, err := parseCurfewQuery(c)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"detail": err.Error()})
+		return
+	}
+	csvBytes, err := s.audit.ExportCurfewCSV(c.Request.Context(), q)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"detail": err.Error()})
+		return
+	}
+	c.Header("Content-Disposition", `attachment; filename="dorm_curfew_report.csv"`)
+	c.Data(http.StatusOK, "text/csv; charset=utf-8", csvBytes)
+}
+
+func (s *Server) handleUpdatePerson(c *gin.Context) {
+	personUUID, err := uuid.Parse(c.Param("person_uuid"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"detail": "invalid person_uuid"})
+		return
+	}
+	var req struct {
+		Name           string  `json:"name" binding:"required"`
+		Gender         string  `json:"gender"`
+		PhoneMasked    string  `json:"phone_masked"`
+		Department     string  `json:"department"`
+		PersonType     string  `json:"person_type"`
+		HomeBuildingID *string `json:"home_building_id"`
+		RoomNo         string  `json:"room_no"`
+		Status         string  `json:"status"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"detail": err.Error()})
+		return
+	}
+	var bldgID *uuid.UUID
+	if req.HomeBuildingID != nil && strings.TrimSpace(*req.HomeBuildingID) != "" {
+		id, err := uuid.Parse(strings.TrimSpace(*req.HomeBuildingID))
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"detail": "invalid home_building_id"})
+			return
+		}
+		bldgID = &id
+	}
+	p, err := s.person.UpdatePerson(c.Request.Context(), personUUID, service.UpdatePersonInput{
+		Name:           req.Name,
+		Gender:         req.Gender,
+		PhoneMasked:    req.PhoneMasked,
+		Department:     req.Department,
+		PersonType:     req.PersonType,
+		HomeBuildingID: bldgID,
+		RoomNo:         req.RoomNo,
+		Status:         req.Status,
+	})
+	if errors.Is(err, service.ErrGenderPolicyViolation) {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"detail": err.Error()})
+		return
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		c.JSON(http.StatusNotFound, gin.H{"detail": "person not found"})
+		return
+	}
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"detail": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, p)
+}
+
+func (s *Server) handleListPersonEmbeddings(c *gin.Context) {
+	personUUID, err := uuid.Parse(c.Param("person_uuid"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"detail": "invalid person_uuid"})
+		return
+	}
+	list, err := s.person.ListPersonEmbeddings(c.Request.Context(), personUUID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"detail": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, list)
+}
+
+func (s *Server) handleAddPersonEmbedding(c *gin.Context) {
+	personUUID, err := uuid.Parse(c.Param("person_uuid"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"detail": "invalid person_uuid"})
+		return
+	}
+	fh, err := c.FormFile("photo")
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"detail": "photo file is required"})
+		return
+	}
+	f, err := fh.Open()
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"detail": err.Error()})
+		return
+	}
+	defer f.Close()
+	photoBytes, err := io.ReadAll(io.LimitReader(f, 16*1024*1024+1))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"detail": err.Error()})
+		return
+	}
+	if len(photoBytes) > 16*1024*1024 {
+		c.JSON(http.StatusRequestEntityTooLarge, gin.H{"detail": "photo exceeds 16MB limit"})
+		return
+	}
+	ev, err := s.person.AddPersonEmbedding(c.Request.Context(), personUUID, fh.Filename, photoBytes)
+	if errors.Is(err, pgx.ErrNoRows) {
+		c.JSON(http.StatusNotFound, gin.H{"detail": "person not found"})
+		return
+	}
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"detail": err.Error()})
+		return
+	}
+	c.JSON(http.StatusCreated, ev)
+}
+
+func (s *Server) handleDeletePersonEmbedding(c *gin.Context) {
+	personUUID, err := uuid.Parse(c.Param("person_uuid"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"detail": "invalid person_uuid"})
+		return
+	}
+	embUUID, err := uuid.Parse(c.Param("embedding_uuid"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"detail": "invalid embedding_uuid"})
+		return
+	}
+	err = s.person.DeletePersonEmbedding(c.Request.Context(), personUUID, embUUID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		c.JSON(http.StatusNotFound, gin.H{"detail": "embedding not found"})
+		return
+	}
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"detail": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"deleted": embUUID})
 }
 
 func (s *Server) handleDeletePerson(c *gin.Context) {
@@ -703,6 +923,47 @@ func (s *Server) handleBindGroupTarget(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"bound": true})
+}
+
+func (s *Server) handleUnbindGroupTarget(c *gin.Context) {
+	groupID, err := uuid.Parse(c.Param("group_id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"detail": "invalid group_id"})
+		return
+	}
+	targetID, err := uuid.Parse(c.Param("target_id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"detail": "invalid target_id"})
+		return
+	}
+	err = s.person.UnbindGroupTarget(c.Request.Context(), groupID, targetID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		c.JSON(http.StatusNotFound, gin.H{"detail": "group target not found"})
+		return
+	}
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"detail": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"unbound": true})
+}
+
+func (s *Server) handleDeleteGroup(c *gin.Context) {
+	groupID, err := uuid.Parse(c.Param("group_id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"detail": "invalid group_id"})
+		return
+	}
+	err = s.person.DeleteGroup(c.Request.Context(), groupID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		c.JSON(http.StatusNotFound, gin.H{"detail": "group not found"})
+		return
+	}
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"detail": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"deleted": groupID})
 }
 
 func (s *Server) handleAddGroupMember(c *gin.Context) {
@@ -858,14 +1119,71 @@ func (s *Server) handleAlertsBatch(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"accepted_uuids": accepted})
 }
 
+func parseLogFilter(c *gin.Context, defaultLimit int) (service.LogFilter, error) {
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", strconv.Itoa(defaultLimit)))
+	var devID *uuid.UUID
+	if raw := strings.TrimSpace(c.Query("device_id")); raw != "" {
+		id, err := uuid.Parse(raw)
+		if err != nil {
+			return service.LogFilter{}, errors.New("invalid device_id")
+		}
+		devID = &id
+	}
+	var since, until *time.Time
+	if raw := strings.TrimSpace(c.Query("since")); raw != "" {
+		if ts, err := strconv.ParseInt(raw, 10, 64); err == nil {
+			t := time.Unix(ts, 0).UTC()
+			since = &t
+		} else if t, err := time.Parse(time.RFC3339, raw); err == nil {
+			since = &t
+		}
+	}
+	if raw := strings.TrimSpace(c.Query("until")); raw != "" {
+		if ts, err := strconv.ParseInt(raw, 10, 64); err == nil {
+			t := time.Unix(ts, 0).UTC()
+			until = &t
+		} else if t, err := time.Parse(time.RFC3339, raw); err == nil {
+			until = &t
+		}
+	}
+	return service.LogFilter{
+		Limit:     limit,
+		DeviceID:  devID,
+		EventType: c.Query("event_type"),
+		Direction: c.Query("direction"),
+		Keyword:   c.Query("keyword"),
+		Since:     since,
+		Until:     until,
+	}, nil
+}
+
 func (s *Server) handleListLogs(c *gin.Context) {
-	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "100"))
-	list, err := s.audit.ListRecentLogs(c.Request.Context(), limit)
+	f, err := parseLogFilter(c, 100)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"detail": err.Error()})
+		return
+	}
+	list, err := s.audit.ListRecentLogsFiltered(c.Request.Context(), f)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"detail": err.Error()})
 		return
 	}
 	c.JSON(http.StatusOK, list)
+}
+
+func (s *Server) handleExportLogs(c *gin.Context) {
+	f, err := parseLogFilter(c, 2000)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"detail": err.Error()})
+		return
+	}
+	csvBytes, err := s.audit.ExportLogsCSV(c.Request.Context(), f)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"detail": err.Error()})
+		return
+	}
+	c.Header("Content-Disposition", `attachment; filename="access_logs.csv"`)
+	c.Data(http.StatusOK, "text/csv; charset=utf-8", csvBytes)
 }
 
 func (s *Server) handleListAlerts(c *gin.Context) {
