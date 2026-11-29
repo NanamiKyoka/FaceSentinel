@@ -62,11 +62,19 @@ AppController::AppController(QObject *parent)
         if (params.contains(QStringLiteral("cpu_thread_limit"))) {
             setCpuThreadLimit(params.value(QStringLiteral("cpu_thread_limit")).toInt(cpuThreadLimit()));
         }
+        if (params.contains(QStringLiteral("liveness_threshold"))) {
+            setLivenessThreshold(params.value(QStringLiteral("liveness_threshold")).toDouble(m_livenessThreshold));
+        }
         if (params.contains(QStringLiteral("match_threshold"))) {
-            m_camera.setMatchThreshold(params.value(QStringLiteral("match_threshold")).toDouble(0.363));
+            setMatchThreshold(params.value(QStringLiteral("match_threshold")).toDouble(m_matchThreshold));
+        }
+        if (params.contains(QStringLiteral("cooldown_sec"))) {
+            setCooldownSec(params.value(QStringLiteral("cooldown_sec")).toInt(m_cooldownSec));
         }
         if (params.contains(QStringLiteral("door_open_timeout_sec"))) {
-            m_door.setDoorOpenTimeoutSec(params.value(QStringLiteral("door_open_timeout_sec")).toInt(10));
+            m_doorOpenTimeoutSec = std::clamp(params.value(QStringLiteral("door_open_timeout_sec")).toInt(m_doorOpenTimeoutSec), 3, 120);
+            m_door.setDoorOpenTimeoutSec(m_doorOpenTimeoutSec);
+            savePersistedSettings();
         }
     });
 
@@ -99,7 +107,7 @@ AppController::AppController(QObject *parent)
     m_monitor.start(2000);
     m_database.initialize(m_identity.dbPath());
     m_engine.initialize(QString(), 2);
-    m_camera.setInferenceFpsLimit(m_inferenceFpsLimit);
+    loadPersistedSettings();
     m_webServer.start(m_identity.suggestedHttpPort(), m_identity.suggestedWsPort());
     refreshDashboard();
     m_sync.start();
@@ -226,6 +234,7 @@ void AppController::setInferenceFpsLimit(int fps)
     }
     m_inferenceFpsLimit = clamped;
     m_camera.setInferenceFpsLimit(clamped);
+    savePersistedSettings();
     emit settingsChanged();
 }
 
@@ -241,6 +250,57 @@ void AppController::setCpuThreadLimit(int threads)
         return;
     }
     m_engine.setThreadLimit(clamped);
+    savePersistedSettings();
+    emit settingsChanged();
+}
+
+double AppController::livenessThreshold() const
+{
+    return m_livenessThreshold;
+}
+
+void AppController::setLivenessThreshold(double threshold)
+{
+    const double clamped = std::round(std::clamp(threshold, 0.20, 0.95) * 100.0) / 100.0;
+    if (std::abs(m_livenessThreshold - clamped) < 1e-6) {
+        return;
+    }
+    m_livenessThreshold = clamped;
+    m_engine.setLivenessThreshold(clamped);
+    savePersistedSettings();
+    emit settingsChanged();
+}
+
+double AppController::matchThreshold() const
+{
+    return m_matchThreshold;
+}
+
+void AppController::setMatchThreshold(double threshold)
+{
+    const double clamped = std::round(std::clamp(threshold, 0.20, 0.85) * 1000.0) / 1000.0;
+    if (std::abs(m_matchThreshold - clamped) < 1e-6) {
+        return;
+    }
+    m_matchThreshold = clamped;
+    m_camera.setMatchThreshold(clamped);
+    savePersistedSettings();
+    emit settingsChanged();
+}
+
+int AppController::cooldownSec() const
+{
+    return m_cooldownSec;
+}
+
+void AppController::setCooldownSec(int sec)
+{
+    const int clamped = std::clamp(sec, 1, 60);
+    if (m_cooldownSec == clamped) {
+        return;
+    }
+    m_cooldownSec = clamped;
+    savePersistedSettings();
     emit settingsChanged();
 }
 
@@ -574,13 +634,14 @@ void AppController::onCameraAnalysisReady(bool faceFound,
         const double sReal = sum > 0.0 ? (m_emaReal / sum) : realScore;
         const double sScreen = sum > 0.0 ? (m_emaScreen / sum) : screenScore;
         const double maxSpoof = std::max(sPaper, sScreen);
+        const double spoofRealCeiling = std::min(0.45, m_livenessThreshold * 0.75);
 
-        if (sReal >= 0.50 && sReal > maxSpoof) {
+        if (sReal >= m_livenessThreshold && sReal > maxSpoof) {
             smoothedStatus = QStringLiteral("REAL");
             smoothedScore = sReal;
             m_spoofStreak = 0;
             m_pendingSpoofType.clear();
-        } else if (maxSpoof >= 0.60 && sReal < 0.38) {
+        } else if (maxSpoof >= 0.60 && sReal < spoofRealCeiling) {
             const QString cand = (sPaper >= sScreen)
                 ? QStringLiteral("PAPER_SPOOF")
                 : QStringLiteral("SCREEN_SPOOF");
@@ -666,19 +727,41 @@ void AppController::onCameraAnalysisReady(bool faceFound,
         ? (hasMatched ? QStringLiteral("person:%1:%2").arg(matchedPersonUuid, eventType) : QStringLiteral("unknown_real"))
         : QStringLiteral("spoof:%1").arg(smoothedStatus);
 
+    const qint64 cooldownMs = static_cast<qint64>(std::clamp(m_cooldownSec, 1, 60)) * 1000;
     bool shouldLog = false;
     if (isConfirmedSpoof) {
-        shouldLog = !m_spoofCooldownTimer.isValid() || m_spoofCooldownTimer.elapsed() >= 4000;
+        shouldLog = !m_spoofCooldownTimer.isValid() || m_spoofCooldownTimer.elapsed() >= cooldownMs;
     } else if (hasMatched) {
-        shouldLog = (m_lastLoggedKey != logKey) || (m_logCooldownTimer.elapsed() >= 4000);
+        shouldLog = (m_lastLoggedKey != logKey) || (m_logCooldownTimer.elapsed() >= cooldownMs);
     } else {
-        shouldLog = m_logCooldownTimer.elapsed() >= 5000;
+        shouldLog = m_logCooldownTimer.elapsed() >= std::max<qint64>(5000, cooldownMs);
     }
 
     if (shouldLog) {
         m_logCooldownTimer.restart();
         if (isConfirmedSpoof) {
             m_spoofCooldownTimer.restart();
+            const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+            m_recentSpoofMs.append(nowMs);
+            while (!m_recentSpoofMs.isEmpty() && (nowMs - m_recentSpoofMs.first()) > 60000) {
+                m_recentSpoofMs.removeFirst();
+            }
+            if (m_recentSpoofMs.size() >= 3 && (!m_spoofBurstAlertTimer.isValid() || m_spoofBurstAlertTimer.elapsed() >= 180000)) {
+                m_spoofBurstAlertTimer.restart();
+                QJsonObject detail;
+                detail[QStringLiteral("spoof_count")] = static_cast<int>(m_recentSpoofMs.size());
+                detail[QStringLiteral("window_sec")] = 60;
+                detail[QStringLiteral("latest_type")] = smoothedStatus;
+                detail[QStringLiteral("device_code")] = m_identity.credentials().deviceCode;
+                m_database.recordOutboxAlert(
+                    QStringLiteral("SPOOF_BURST"),
+                    QStringLiteral("CRITICAL"),
+                    QString::fromUtf8(QJsonDocument(detail).toJson(QJsonDocument::Compact)),
+                    nowSec);
+                if (m_sync.isHubOnline()) {
+                    m_sync.flushOutboxNow();
+                }
+            }
         }
         m_lastLoggedKey = logKey;
 
@@ -720,6 +803,44 @@ void AppController::onCameraAnalysisReady(bool faceFound,
             }
         }
     }
+}
+
+void AppController::loadPersistedSettings()
+{
+    bool ok = false;
+    if (const int fps = m_database.getStateValue(QStringLiteral("cfg_inference_fps_limit")).toInt(&ok); ok) {
+        m_inferenceFpsLimit = std::clamp(fps, 1, 30);
+    }
+    if (const int threads = m_database.getStateValue(QStringLiteral("cfg_cpu_thread_limit")).toInt(&ok); ok) {
+        m_engine.setThreadLimit(std::clamp(threads, 1, 6));
+    }
+    if (const double live = m_database.getStateValue(QStringLiteral("cfg_liveness_threshold")).toDouble(&ok); ok) {
+        m_livenessThreshold = std::round(std::clamp(live, 0.20, 0.95) * 100.0) / 100.0;
+    }
+    if (const double match = m_database.getStateValue(QStringLiteral("cfg_match_threshold")).toDouble(&ok); ok) {
+        m_matchThreshold = std::round(std::clamp(match, 0.20, 0.85) * 1000.0) / 1000.0;
+    }
+    if (const int cd = m_database.getStateValue(QStringLiteral("cfg_cooldown_sec")).toInt(&ok); ok) {
+        m_cooldownSec = std::clamp(cd, 1, 60);
+    }
+    if (const int dto = m_database.getStateValue(QStringLiteral("cfg_door_open_timeout_sec")).toInt(&ok); ok) {
+        m_doorOpenTimeoutSec = std::clamp(dto, 3, 120);
+    }
+
+    m_camera.setInferenceFpsLimit(m_inferenceFpsLimit);
+    m_camera.setMatchThreshold(m_matchThreshold);
+    m_engine.setLivenessThreshold(m_livenessThreshold);
+    m_door.setDoorOpenTimeoutSec(m_doorOpenTimeoutSec);
+}
+
+void AppController::savePersistedSettings()
+{
+    m_database.setStateValue(QStringLiteral("cfg_inference_fps_limit"), QString::number(m_inferenceFpsLimit));
+    m_database.setStateValue(QStringLiteral("cfg_cpu_thread_limit"), QString::number(m_engine.threadLimit()));
+    m_database.setStateValue(QStringLiteral("cfg_liveness_threshold"), QString::number(m_livenessThreshold, 'f', 2));
+    m_database.setStateValue(QStringLiteral("cfg_match_threshold"), QString::number(m_matchThreshold, 'f', 3));
+    m_database.setStateValue(QStringLiteral("cfg_cooldown_sec"), QString::number(m_cooldownSec));
+    m_database.setStateValue(QStringLiteral("cfg_door_open_timeout_sec"), QString::number(m_doorOpenTimeoutSec));
 }
 
 void AppController::resetLivenessTracker()

@@ -136,6 +136,16 @@ int FaceEngine::threadLimit() const
     return m_threadLimit;
 }
 
+void FaceEngine::setLivenessThreshold(double threshold)
+{
+    m_livenessThreshold.store(std::clamp(threshold, 0.20, 0.95));
+}
+
+double FaceEngine::livenessThreshold() const
+{
+    return m_livenessThreshold.load();
+}
+
 bool FaceEngine::isDetectorReady() const
 {
     return m_detectorReady;
@@ -375,13 +385,13 @@ FaceEngine::LivenessResult FaceEngine::checkLiveness(const cv::Mat &frameBgr, co
     result.realScore = fused[1];
     result.screenScore = fused[2];
 
-    constexpr float kRealThreshold = 0.52f;
+    const float realThreshold = static_cast<float>(m_livenessThreshold.load());
     constexpr float kSpoofThreshold = 0.62f;
     const float maxSpoof = std::max(result.paperScore, result.screenScore);
 
-    if (result.realScore >= kRealThreshold && result.realScore > maxSpoof) {
+    if (result.realScore >= realThreshold && result.realScore > maxSpoof) {
         result.label = LivenessClass::RealFace;
-    } else if (maxSpoof >= kSpoofThreshold && result.realScore < 0.35f) {
+    } else if (maxSpoof >= kSpoofThreshold && result.realScore < std::min(0.45f, realThreshold * 0.75f)) {
         result.label = (result.paperScore >= result.screenScore)
             ? LivenessClass::PaperSpoof
             : LivenessClass::ScreenSpoof;

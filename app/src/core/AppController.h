@@ -5,6 +5,7 @@
 #include <QObject>
 #include <QString>
 #include <QVariantList>
+#include <QVector>
 #include <QtQmlIntegration/qqmlintegration.h>
 
 #include "core/DeviceIdentity.h"
@@ -44,6 +45,9 @@ class AppController : public QObject
     Q_PROPERTY(QString cameraStatusText READ cameraStatusText NOTIFY cameraStateChanged)
     Q_PROPERTY(int inferenceFpsLimit READ inferenceFpsLimit WRITE setInferenceFpsLimit NOTIFY settingsChanged)
     Q_PROPERTY(int cpuThreadLimit READ cpuThreadLimit WRITE setCpuThreadLimit NOTIFY settingsChanged)
+    Q_PROPERTY(double livenessThreshold READ livenessThreshold WRITE setLivenessThreshold NOTIFY settingsChanged)
+    Q_PROPERTY(double matchThreshold READ matchThreshold WRITE setMatchThreshold NOTIFY settingsChanged)
+    Q_PROPERTY(int cooldownSec READ cooldownSec WRITE setCooldownSec NOTIFY settingsChanged)
     Q_PROPERTY(bool webServerRunning READ webServerRunning NOTIFY stateChanged)
     Q_PROPERTY(QString webDashboardUrl READ webDashboardUrl NOTIFY stateChanged)
 
@@ -110,6 +114,12 @@ public:
     void setInferenceFpsLimit(int fps);
     int cpuThreadLimit() const;
     void setCpuThreadLimit(int threads);
+    double livenessThreshold() const;
+    void setLivenessThreshold(double threshold);
+    double matchThreshold() const;
+    void setMatchThreshold(double threshold);
+    int cooldownSec() const;
+    void setCooldownSec(int sec);
     bool webServerRunning() const;
     QString webDashboardUrl() const;
 
@@ -198,6 +208,8 @@ private slots:
                                double elapsedMs);
 
 private:
+    void loadPersistedSettings();
+    void savePersistedSettings();
     void syncEngineEmbeddings();
     void resetLivenessTracker();
     bool isWithinSchedule(const QString &scheduleJson, qint64 nowSec) const;
@@ -215,6 +227,10 @@ private:
     bool m_cameraActive = false;
     QString m_cameraStatusText;
     int m_inferenceFpsLimit = 8;
+    double m_livenessThreshold = 0.52;
+    double m_matchThreshold = 0.363;
+    int m_cooldownSec = 4;
+    int m_doorOpenTimeoutSec = 10;
 
     bool m_faceDetected = false;
     double m_faceNormX = 0.0;
@@ -230,7 +246,9 @@ private:
 
     QElapsedTimer m_logCooldownTimer;
     QElapsedTimer m_spoofCooldownTimer;
+    QElapsedTimer m_spoofBurstAlertTimer;
     QElapsedTimer m_highTempAlertTimer;
+    QVector<qint64> m_recentSpoofMs;
     QString m_lastLoggedKey;
 
     bool m_hasLivenessEma = false;

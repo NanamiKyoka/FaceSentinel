@@ -167,6 +167,71 @@ Item {
                     }
                 }
 
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 1
+                    color: Theme.border
+                }
+
+                Label {
+                    text: qsTr("识别阈值与冷却策略 (支持中心远程下发并持久化)")
+                    color: Theme.textPrimary
+                    font.pixelSize: 14
+                    font.weight: Font.DemiBold
+                }
+
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: 3
+                    columnSpacing: Theme.spaceSm
+                    rowSpacing: 4
+
+                    Label { text: qsTr("活体阈值"); color: Theme.textSecondary; font.pixelSize: 13 }
+                    Slider {
+                        Layout.fillWidth: true
+                        from: 0.20
+                        to: 0.95
+                        stepSize: 0.01
+                        value: AppController.livenessThreshold
+                        onMoved: AppController.livenessThreshold = value
+                    }
+                    Label {
+                        text: Number(AppController.livenessThreshold).toFixed(2)
+                        color: Theme.accent
+                        font.pixelSize: 13
+                    }
+
+                    Label { text: qsTr("比对阈值"); color: Theme.textSecondary; font.pixelSize: 13 }
+                    Slider {
+                        Layout.fillWidth: true
+                        from: 0.20
+                        to: 0.85
+                        stepSize: 0.01
+                        value: AppController.matchThreshold
+                        onMoved: AppController.matchThreshold = value
+                    }
+                    Label {
+                        text: Number(AppController.matchThreshold).toFixed(3)
+                        color: Theme.accent
+                        font.pixelSize: 13
+                    }
+
+                    Label { text: qsTr("通行冷却"); color: Theme.textSecondary; font.pixelSize: 13 }
+                    Slider {
+                        Layout.fillWidth: true
+                        from: 1
+                        to: 60
+                        stepSize: 1
+                        value: AppController.cooldownSec
+                        onMoved: AppController.cooldownSec = Math.round(value)
+                    }
+                    Label {
+                        text: qsTr("%1 秒").arg(AppController.cooldownSec)
+                        color: Theme.accent
+                        font.pixelSize: 13
+                    }
+                }
+
                 Item { Layout.fillHeight: true }
             }
         }

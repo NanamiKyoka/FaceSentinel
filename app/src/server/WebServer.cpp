@@ -272,6 +272,9 @@ void WebServer::setupRoutes()
                 obj[QStringLiteral("live_liveness_score")] = m_controllerObject->property("liveLivenessScore").toDouble();
                 obj[QStringLiteral("live_matched_name")] = m_controllerObject->property("liveMatchedName").toString();
                 obj[QStringLiteral("door_unlocked")] = m_controllerObject->property("doorUnlocked").toBool();
+                obj[QStringLiteral("liveness_threshold")] = m_controllerObject->property("livenessThreshold").toDouble();
+                obj[QStringLiteral("match_threshold")] = m_controllerObject->property("matchThreshold").toDouble();
+                obj[QStringLiteral("cooldown_sec")] = m_controllerObject->property("cooldownSec").toInt();
                 const double temp = m_monitor->cpuTempC();
                 obj[QStringLiteral("cpu_temp_c")] = temp >= 0.0 ? QJsonValue(temp) : QJsonValue(QJsonValue::Null);
                 body = jsonBytes(obj);

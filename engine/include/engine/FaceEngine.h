@@ -4,6 +4,7 @@
 #include <QObject>
 #include <QString>
 
+#include <atomic>
 #include <mutex>
 #include <vector>
 
@@ -88,6 +89,8 @@ public:
 
     void setThreadLimit(int threads);
     int threadLimit() const;
+    void setLivenessThreshold(double threshold);
+    double livenessThreshold() const;
 
     bool isDetectorReady() const;
     bool isRecognizerReady() const;
@@ -119,6 +122,7 @@ private:
 
     QString m_modelsDir;
     int m_threadLimit = 2;
+    std::atomic<double> m_livenessThreshold{0.52};
     bool m_detectorReady = false;
     bool m_recognizerReady = false;
     bool m_livenessReady = false;
