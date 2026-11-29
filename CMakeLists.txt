@@ -10,6 +10,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(BUILD_EDGE_APP "Build Qt Quick edge terminal app" ON)
+option(BUILD_TESTS "Build C++ and Qt unit tests" ON)
 
 if(BUILD_EDGE_APP)
     find_package(Qt6 6.8 REQUIRED COMPONENTS
@@ -32,4 +33,12 @@ endif()
 add_subdirectory(engine)
 if(BUILD_EDGE_APP)
     add_subdirectory(app)
+endif()
+
+if(BUILD_TESTS)
+    find_package(Qt6 6.5 QUIET COMPONENTS Test)
+    if(Qt6Test_FOUND)
+        enable_testing()
+        add_subdirectory(tests)
+    endif()
 endif()

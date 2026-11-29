@@ -1,0 +1,93 @@
+#include <QtTest/QtTest>
+
+#include "engine/FaceEngine.h"
+
+#include <QDir>
+#include <QFileInfo>
+
+#include <opencv2/imgcodecs.hpp>
+
+class TestFaceEngine : public QObject
+{
+    Q_OBJECT
+
+private slots:
+    void testFeatureSerializationRoundTrip()
+    {
+        cv::Mat orig(1, 128, CV_32F);
+        for (int i = 0; i < 128; ++i) {
+            orig.at<float>(0, i) = static_cast<float>(i - 64) * 0.01f;
+        }
+
+        const QByteArray blob = FaceEngine::featureToBytes(orig);
+        QCOMPARE(blob.size(), 128 * static_cast<int>(sizeof(float)));
+
+        const cv::Mat decoded = FaceEngine::bytesToFeature(blob);
+        QCOMPARE(decoded.rows, 1);
+        QCOMPARE(decoded.cols, 128);
+        QCOMPARE(decoded.type(), CV_32F);
+        for (int i = 0; i < 128; ++i) {
+            QVERIFY(qAbs(decoded.at<float>(0, i) - orig.at<float>(0, i)) < 1e-6f);
+        }
+
+        QVERIFY(FaceEngine::featureToBytes(cv::Mat()).isEmpty());
+        QVERIFY(FaceEngine::bytesToFeature(QByteArray("abc")).empty());
+    }
+
+    void testThresholdAndThreadClamping()
+    {
+        FaceEngine engine;
+        engine.setThreadLimit(99);
+        QCOMPARE(engine.threadLimit(), 6);
+        engine.setThreadLimit(-2);
+        QCOMPARE(engine.threadLimit(), 1);
+
+        engine.setLivenessThreshold(0.05);
+        QCOMPARE(engine.livenessThreshold(), 0.20);
+        engine.setLivenessThreshold(1.50);
+        QCOMPARE(engine.livenessThreshold(), 0.95);
+        engine.setLivenessThreshold(0.65);
+        QCOMPARE(engine.livenessThreshold(), 0.65);
+    }
+
+    void testQualityGateRejectsSmallOutOfBoundsAndBlurry()
+    {
+        FaceEngine engine;
+        cv::Mat frame(480, 640, CV_8UC3, cv::Scalar(120, 120, 120));
+        QString hint;
+
+        QCOMPARE(engine.evaluateFaceQuality(frame, cv::Mat(), cv::Rect(0, 10, 100, 100), &hint),
+                 FaceEngine::FaceQuality::OutOfBounds);
+        QVERIFY(!hint.isEmpty());
+
+        QCOMPARE(engine.evaluateFaceQuality(frame, cv::Mat(), cv::Rect(200, 200, 30, 30), &hint),
+                 FaceEngine::FaceQuality::TooSmall);
+
+        QCOMPARE(engine.evaluateFaceQuality(frame, cv::Mat(), cv::Rect(20, 20, 500, 400), &hint),
+                 FaceEngine::FaceQuality::TooClose);
+
+        QCOMPARE(engine.evaluateFaceQuality(frame, cv::Mat(), cv::Rect(220, 140, 160, 160), &hint),
+                 FaceEngine::FaceQuality::Blurry);
+    }
+
+    void testModelsInitializationIfPresent()
+    {
+        const QString modelsDir = QStringLiteral(FACESENTINEL_SOURCE_MODELS_DIR);
+        if (!QFileInfo::exists(QDir(modelsDir).filePath(QStringLiteral("face_detection_yunet_2023mar.onnx")))) {
+            QSKIP("ONNX weights not present in models directory");
+        }
+
+        FaceEngine engine;
+        QVERIFY(engine.initialize(modelsDir, 2));
+        QVERIFY(engine.isDetectorReady());
+        QVERIFY(engine.isRecognizerReady());
+        QVERIFY(engine.isLivenessReady());
+
+        cv::Mat blank(320, 320, CV_8UC3, cv::Scalar(0, 0, 0));
+        const auto res = engine.analyzeFrame(blank, true, 0.363);
+        QVERIFY(!res.faceFound);
+    }
+};
+
+QTEST_MAIN(TestFaceEngine)
+#include "test_face_engine.moc"
