@@ -45,9 +45,22 @@ export interface DeviceItem {
   status: string
   last_sync_seq: number
   app_version: string
+  model_version: string
+  liveness_threshold: number
+  match_threshold: number
+  cooldown_sec: number
   cpu_temp_c: number | null
   last_ip: string
   last_heartbeat_at: string | null
+}
+
+export interface EmbeddingItem {
+  embedding_uuid: string
+  model_version: string
+  dim: number
+  quality_score: number
+  source_photo_path: string
+  created_at: string
 }
 
 export interface PersonItem {
@@ -223,6 +236,25 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   return data as T
 }
 
+export async function downloadBlob(path: string, filename: string): Promise<void> {
+  const headers = new Headers()
+  const token = getToken()
+  if (token) {
+    headers.set('Authorization', `Bearer ${token}`)
+  }
+  const resp = await fetch(`/api/v1${path}`, { headers })
+  if (!resp.ok) {
+    throw new Error(`导出失败 (${resp.status})`)
+  }
+  const blob = await resp.blob()
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  a.click()
+  URL.revokeObjectURL(url)
+}
+
 export const api = {
   login: (username: string, password: string) =>
     request<{ access_token: string }>('/admin/login', {
@@ -246,6 +278,25 @@ export const api = {
       body: JSON.stringify(body),
     }),
   devices: () => request<DeviceItem[]>('/admin/devices'),
+  updateDevice: (
+    deviceId: string,
+    body: {
+      name?: string
+      direction?: string
+      building_id?: string
+      status?: string
+      liveness_threshold?: number
+      match_threshold?: number
+      cooldown_sec?: number
+    },
+  ) =>
+    request<DeviceItem>(`/admin/devices/${deviceId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+  deleteDevice: (deviceId: string) =>
+    request<{ deleted: string }>(`/admin/devices/${deviceId}`, { method: 'DELETE' }),
   pendingPairings: () => request<PendingPairing[]>('/admin/devices/pairing'),
   approvePairing: (body: { pairing_code: string; device_code: string; name: string; building_id: string; direction: string }) =>
     request<DeviceItem>('/admin/devices/pair/approve', {
@@ -259,9 +310,40 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action, params, ttl_sec: 30 }),
     }),
-  persons: () => request<PersonItem[]>('/admin/persons?limit=200'),
+  persons: (params: { keyword?: string; building_id?: string; status?: string; limit?: number } = {}) => {
+    const qs = new URLSearchParams()
+    qs.set('limit', String(params.limit ?? 200))
+    if (params.keyword?.trim()) qs.set('keyword', params.keyword.trim())
+    if (params.building_id) qs.set('building_id', params.building_id)
+    if (params.status) qs.set('status', params.status)
+    return request<PersonItem[]>(`/admin/persons?${qs.toString()}`)
+  },
   enrollPerson: (form: FormData) =>
     request<PersonItem>('/admin/persons/enroll', { method: 'POST', body: form }),
+  updatePerson: (
+    personUuid: string,
+    body: {
+      name: string
+      gender: string
+      phone_masked: string
+      department: string
+      person_type: string
+      home_building_id: string
+      room_no: string
+      status: string
+    },
+  ) =>
+    request<PersonItem>(`/admin/persons/${personUuid}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+  personEmbeddings: (personUuid: string) =>
+    request<EmbeddingItem[]>(`/admin/persons/${personUuid}/embeddings`),
+  addPersonEmbedding: (personUuid: string, form: FormData) =>
+    request<EmbeddingItem>(`/admin/persons/${personUuid}/embeddings`, { method: 'POST', body: form }),
+  deletePersonEmbedding: (personUuid: string, embeddingUuid: string) =>
+    request<{ deleted: string }>(`/admin/persons/${personUuid}/embeddings/${embeddingUuid}`, { method: 'DELETE' }),
   batchImportPersons: (form: FormData) =>
     request<BatchImportResult>('/admin/persons/batch-import', { method: 'POST', body: form }),
   deletePerson: (personUuid: string) =>
@@ -275,6 +357,8 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     }),
+  deleteGroup: (groupId: string) =>
+    request<{ deleted: string }>(`/admin/groups/${groupId}`, { method: 'DELETE' }),
   groupDetails: (groupId: string) => request<GroupDetails>(`/admin/groups/${groupId}/details`),
   bindGroupTarget: (groupId: string, target_type: string, target_id?: string) =>
     request<{ bound: boolean }>(`/admin/groups/${groupId}/targets`, {
@@ -282,6 +366,8 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ target_type, target_id: target_id || null }),
     }),
+  unbindGroupTarget: (groupId: string, targetId: string) =>
+    request<{ unbound: boolean }>(`/admin/groups/${groupId}/targets/${targetId}`, { method: 'DELETE' }),
   addGroupMember: (groupId: string, body: { person_uuid: string; valid_from?: number; valid_to?: number; schedule_json?: Record<string, string> }) =>
     request<{ added: boolean }>(`/admin/groups/${groupId}/members`, {
       method: 'POST',
@@ -290,7 +376,40 @@ export const api = {
     }),
   removeGroupMember: (groupId: string, personUuid: string) =>
     request<{ removed: boolean }>(`/admin/groups/${groupId}/members/${personUuid}`, { method: 'DELETE' }),
-  logs: () => request<AccessLogItem[]>('/admin/logs?limit=100'),
+  logs: (params: { device_id?: string; event_type?: string; direction?: string; keyword?: string; limit?: number } = {}) => {
+    const qs = new URLSearchParams()
+    qs.set('limit', String(params.limit ?? 100))
+    if (params.device_id) qs.set('device_id', params.device_id)
+    if (params.event_type) qs.set('event_type', params.event_type)
+    if (params.direction) qs.set('direction', params.direction)
+    if (params.keyword?.trim()) qs.set('keyword', params.keyword.trim())
+    return request<AccessLogItem[]>(`/admin/logs?${qs.toString()}`)
+  },
+  exportLogsCsv: (params: { device_id?: string; event_type?: string; direction?: string; keyword?: string } = {}) => {
+    const qs = new URLSearchParams()
+    if (params.device_id) qs.set('device_id', params.device_id)
+    if (params.event_type) qs.set('event_type', params.event_type)
+    if (params.direction) qs.set('direction', params.direction)
+    if (params.keyword?.trim()) qs.set('keyword', params.keyword.trim())
+    const suffix = qs.toString() ? `?${qs.toString()}` : ''
+    return downloadBlob(`/admin/logs/export${suffix}`, 'access_logs.csv')
+  },
+  exportCurfewCsv: (params: {
+    curfew_time?: string
+    morning_time?: string
+    absent_days?: number
+    lookback_days?: number
+    building_id?: string
+  } = {}) => {
+    const qs = new URLSearchParams()
+    if (params.curfew_time) qs.set('curfew_time', params.curfew_time)
+    if (params.morning_time) qs.set('morning_time', params.morning_time)
+    if (params.absent_days) qs.set('absent_days', String(params.absent_days))
+    if (params.lookback_days) qs.set('lookback_days', String(params.lookback_days))
+    if (params.building_id) qs.set('building_id', params.building_id)
+    const suffix = qs.toString() ? `?${qs.toString()}` : ''
+    return downloadBlob(`/admin/dorm/curfew-stats/export${suffix}`, 'dorm_curfew_report.csv')
+  },
   alerts: () => request<AlertItem[]>('/admin/alerts?limit=100'),
   resolveAlert: (alertUuid: string) =>
     request<{ resolved: boolean }>(`/admin/alerts/${alertUuid}/resolve`, { method: 'POST' }),

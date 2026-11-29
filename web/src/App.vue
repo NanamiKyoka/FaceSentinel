@@ -11,6 +11,7 @@ import {
   type Building,
   type CurfewStatsResponse,
   type DeviceItem,
+  type EmbeddingItem,
   type GroupDetails,
   type OtaRelease,
   type OtaTask,
@@ -89,6 +90,41 @@ const pendingDeletePerson = ref<PersonItem | null>(null)
 
 const pairDialog = ref<HTMLDialogElement | null>(null)
 
+const logFilter = ref({ device_id: '', event_type: '', direction: '', keyword: '' })
+const personFilter = ref({ keyword: '', building_id: '', status: '' })
+
+const deviceConfigDialog = ref<HTMLDialogElement | null>(null)
+const deviceConfigForm = ref({
+  device_id: '',
+  device_code: '',
+  name: '',
+  building_id: '',
+  direction: 'IN',
+  status: 'OFFLINE',
+  liveness_threshold: 0.52,
+  match_threshold: 0.363,
+  cooldown_sec: 4,
+})
+
+const editPersonDialog = ref<HTMLDialogElement | null>(null)
+const editPersonForm = ref({
+  person_uuid: '',
+  person_no: '',
+  name: '',
+  gender: 'M',
+  phone_masked: '',
+  department: '',
+  person_type: 'STUDENT',
+  home_building_id: '',
+  room_no: '',
+  status: 'ACTIVE',
+})
+
+const embeddingsDialog = ref<HTMLDialogElement | null>(null)
+const activeEmbeddingsPerson = ref<PersonItem | null>(null)
+const activeEmbeddings = ref<EmbeddingItem[]>([])
+const newEmbeddingPhoto = ref<File | null>(null)
+
 let refreshTimer: number | undefined
 
 const unresolvedAlerts = computed(() => alerts.value.filter((a) => !a.resolved))
@@ -120,9 +156,9 @@ async function loadAll() {
       api.buildings(),
       api.pendingPairings(),
       api.devices(),
-      api.persons(),
+      api.persons(personFilter.value),
       api.groups(),
-      api.logs(),
+      api.logs(logFilter.value),
       api.alerts(),
       api.otaReleases(),
       api.otaTasks(),
@@ -249,6 +285,230 @@ async function sendDeviceCmd(deviceId: string, action: string) {
   try {
     await api.sendCommand(deviceId, action, action === 'OPEN_DOOR' ? { duration_ms: 3000, operator: 'web_admin' } : {})
     notify(`指令 ${action} 已通过 MQTT 下发`)
+  } catch (err) {
+    notifyError(err)
+  } finally {
+    busy.value = false
+  }
+}
+
+function formatAlertDetail(a: AlertItem): string {
+  const d = a.detail_json || {}
+  if (a.alert_type === 'HIGH_TEMP' && d.cpu_temp_c !== undefined) return `温度 ${Number(d.cpu_temp_c).toFixed(1)}°C`
+  if (a.alert_type === 'DOOR_TIMEOUT' && d.open_seconds !== undefined) return `门开启 ${d.open_seconds} 秒`
+  if (a.alert_type === 'SPOOF_BURST' && d.spoof_count !== undefined) return `60秒内拦截 ${d.spoof_count} 次 (${d.latest_type ?? '-'})`
+  if (a.alert_type === 'OTA_ROLLBACK') return `${d.artifact_type ?? 'APP'} ${d.to_version ?? ''} · ${d.error_msg ?? '回滚'}`
+  if (a.alert_type === 'OFFLINE' && d.reason) return `原因: ${d.reason}`
+  const text = JSON.stringify(d)
+  return text === '{}' ? '-' : text
+}
+
+function openDeviceConfig(d: DeviceItem) {
+  deviceConfigForm.value = {
+    device_id: d.device_id,
+    device_code: d.device_code,
+    name: d.name,
+    building_id: d.building_id,
+    direction: d.direction,
+    status: d.status === 'DISABLED' ? 'DISABLED' : 'ONLINE',
+    liveness_threshold: Number(d.liveness_threshold ?? 0.52),
+    match_threshold: Number(d.match_threshold ?? 0.363),
+    cooldown_sec: Number(d.cooldown_sec ?? 4),
+  }
+  deviceConfigDialog.value?.showModal()
+}
+
+async function submitDeviceConfig() {
+  busy.value = true
+  try {
+    await api.updateDevice(deviceConfigForm.value.device_id, {
+      name: deviceConfigForm.value.name,
+      building_id: deviceConfigForm.value.building_id,
+      direction: deviceConfigForm.value.direction,
+      status: deviceConfigForm.value.status === 'DISABLED' ? 'DISABLED' : 'OFFLINE',
+      liveness_threshold: Number(deviceConfigForm.value.liveness_threshold),
+      match_threshold: Number(deviceConfigForm.value.match_threshold),
+      cooldown_sec: Number(deviceConfigForm.value.cooldown_sec),
+    })
+    deviceConfigDialog.value?.close()
+    notify(`设备 ${deviceConfigForm.value.device_code} 配置已保存并下发`)
+    await loadAll()
+  } catch (err) {
+    notifyError(err)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function removeDevice(d: DeviceItem) {
+  busy.value = true
+  try {
+    await api.deleteDevice(d.device_id)
+    notify(`已删除无历史流水的设备 ${d.device_code}`)
+    await loadAll()
+  } catch (err) {
+    notifyError(err)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function applyLogFilter() {
+  busy.value = true
+  try {
+    logs.value = await api.logs(logFilter.value)
+  } catch (err) {
+    notifyError(err)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function resetLogFilter() {
+  logFilter.value = { device_id: '', event_type: '', direction: '', keyword: '' }
+  await applyLogFilter()
+}
+
+async function exportLogs() {
+  try {
+    await api.exportLogsCsv(logFilter.value)
+    notify('已导出通行流水 CSV')
+  } catch (err) {
+    notifyError(err)
+  }
+}
+
+async function exportCurfew() {
+  try {
+    await api.exportCurfewCsv(curfewFilter.value)
+    notify('已导出晚归与连续未归预警 CSV')
+  } catch (err) {
+    notifyError(err)
+  }
+}
+
+async function applyPersonFilter() {
+  busy.value = true
+  try {
+    persons.value = await api.persons(personFilter.value)
+  } catch (err) {
+    notifyError(err)
+  } finally {
+    busy.value = false
+  }
+}
+
+function openEditPerson(p: PersonItem) {
+  editPersonForm.value = {
+    person_uuid: p.person_uuid,
+    person_no: p.person_no,
+    name: p.name,
+    gender: p.gender,
+    phone_masked: p.phone_masked || '',
+    department: p.department || '',
+    person_type: p.person_type,
+    home_building_id: p.home_building_id || '',
+    room_no: p.room_no || '',
+    status: p.status || 'ACTIVE',
+  }
+  editPersonDialog.value?.showModal()
+}
+
+async function submitEditPerson() {
+  busy.value = true
+  try {
+    await api.updatePerson(editPersonForm.value.person_uuid, {
+      name: editPersonForm.value.name,
+      gender: editPersonForm.value.gender,
+      phone_masked: editPersonForm.value.phone_masked,
+      department: editPersonForm.value.department,
+      person_type: editPersonForm.value.person_type,
+      home_building_id: editPersonForm.value.home_building_id,
+      room_no: editPersonForm.value.room_no,
+      status: editPersonForm.value.status,
+    })
+    editPersonDialog.value?.close()
+    notify(`人员 ${editPersonForm.value.name} 资料与状态已更新并触发同步`)
+    await loadAll()
+  } catch (err) {
+    notifyError(err)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function openPersonEmbeddings(p: PersonItem) {
+  activeEmbeddingsPerson.value = p
+  newEmbeddingPhoto.value = null
+  try {
+    activeEmbeddings.value = await api.personEmbeddings(p.person_uuid)
+    embeddingsDialog.value?.showModal()
+  } catch (err) {
+    notifyError(err)
+  }
+}
+
+function onExtraEmbeddingSelected(ev: Event) {
+  const input = ev.target as HTMLInputElement
+  newEmbeddingPhoto.value = input.files?.[0] ?? null
+}
+
+async function submitAddEmbedding() {
+  if (!activeEmbeddingsPerson.value || !newEmbeddingPhoto.value) return
+  busy.value = true
+  try {
+    const fd = new FormData()
+    fd.append('photo', newEmbeddingPhoto.value)
+    await api.addPersonEmbedding(activeEmbeddingsPerson.value.person_uuid, fd)
+    newEmbeddingPhoto.value = null
+    activeEmbeddings.value = await api.personEmbeddings(activeEmbeddingsPerson.value.person_uuid)
+    notify(`已为 ${activeEmbeddingsPerson.value.name} 追加人脸特征并通知门禁同步`)
+    await loadAll()
+  } catch (err) {
+    notifyError(err)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function removeEmbedding(embUuid: string) {
+  if (!activeEmbeddingsPerson.value) return
+  busy.value = true
+  try {
+    await api.deletePersonEmbedding(activeEmbeddingsPerson.value.person_uuid, embUuid)
+    activeEmbeddings.value = await api.personEmbeddings(activeEmbeddingsPerson.value.person_uuid)
+    notify('已移除该特征并下发增量同步')
+    await loadAll()
+  } catch (err) {
+    notifyError(err)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function removeGroup() {
+  if (!selectedGroupId.value) return
+  busy.value = true
+  try {
+    await api.deleteGroup(selectedGroupId.value)
+    selectedGroupId.value = ''
+    groupDetails.value = null
+    notify('权限组已删除并同步回收对应权限')
+    await loadAll()
+  } catch (err) {
+    notifyError(err)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function unbindTarget(targetId: string) {
+  if (!selectedGroupId.value) return
+  busy.value = true
+  try {
+    await api.unbindGroupTarget(selectedGroupId.value, targetId)
+    notify('已解绑门禁范围并下发权限回收')
+    await loadAll()
   } catch (err) {
     notifyError(err)
   } finally {
@@ -649,6 +909,7 @@ onUnmounted(() => {
                   <th>楼栋</th>
                   <th>类型</th>
                   <th>级别</th>
+                  <th>详情</th>
                   <th>时间</th>
                   <th>状态</th>
                   <th>操作</th>
@@ -662,6 +923,7 @@ onUnmounted(() => {
                   <td data-label="级别">
                     <span class="badge" :class="a.severity === 'CRITICAL' ? 'badge-err' : 'badge-warn'">{{ a.severity }}</span>
                   </td>
+                  <td data-label="详情">{{ formatAlertDetail(a) }}</td>
                   <td data-label="时间">{{ fmtTime(a.occurred_at) }}</td>
                   <td data-label="状态">{{ a.resolved ? '已处理' : '待处理' }}</td>
                   <td data-label="操作">
@@ -669,7 +931,7 @@ onUnmounted(() => {
                   </td>
                 </tr>
                 <tr v-if="alerts.length === 0">
-                  <td colspan="7" style="color: var(--muted)">暂无告警记录</td>
+                  <td colspan="8" style="color: var(--muted)">暂无告警记录</td>
                 </tr>
               </tbody>
             </table>
@@ -677,7 +939,33 @@ onUnmounted(() => {
         </div>
 
         <div class="card">
-          <h2 id="logs-caption" style="margin-top: 0; font-size: 1.05rem">全校宿舍实时通行流水</h2>
+          <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.75rem; margin-bottom: 0.85rem">
+            <h2 id="logs-caption" style="margin: 0; font-size: 1.05rem">全校宿舍实时通行流水</h2>
+            <form @submit.prevent="applyLogFilter" style="display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center">
+              <input v-model="logFilter.keyword" type="search" placeholder="姓名 / 设备 / 楼栋" aria-label="流水关键字搜索" />
+              <select v-model="logFilter.device_id" aria-label="按设备筛选">
+                <option value="">全部设备</option>
+                <option v-for="d in devices" :key="d.device_id" :value="d.device_id">{{ d.device_code }}</option>
+              </select>
+              <select v-model="logFilter.event_type" aria-label="按事件筛选">
+                <option value="">全部事件</option>
+                <option value="PASS">放行 (PASS)</option>
+                <option value="SPOOF_BLOCKED">假体拦截 (SPOOF_BLOCKED)</option>
+                <option value="STRANGER">陌生人 (STRANGER)</option>
+                <option value="EXPIRED">授权过期 (EXPIRED)</option>
+                <option value="OUT_OF_SCHEDULE">非时段 (OUT_OF_SCHEDULE)</option>
+              </select>
+              <select v-model="logFilter.direction" aria-label="按方向筛选">
+                <option value="">全部方向</option>
+                <option value="IN">IN</option>
+                <option value="OUT">OUT</option>
+                <option value="BOTH">BOTH</option>
+              </select>
+              <button type="submit" class="btn btn-primary" :disabled="busy">筛选</button>
+              <button type="button" class="btn" @click="resetLogFilter">重置</button>
+              <button type="button" class="btn" @click="exportLogs">导出 CSV</button>
+            </form>
+          </div>
           <div tabindex="0" role="region" aria-labelledby="logs-caption" class="table-wrapper">
             <table>
               <thead>
@@ -744,6 +1032,7 @@ onUnmounted(() => {
               </select>
             </div>
             <button type="submit" class="btn btn-primary" :disabled="busy">立即统计分析</button>
+            <button type="button" class="btn" @click="exportCurfew">导出预警 CSV</button>
           </div>
         </form>
 
@@ -915,13 +1204,15 @@ onUnmounted(() => {
                   <td data-label="所属楼栋">{{ d.building_name }}</td>
                   <td data-label="方向">{{ d.direction }}</td>
                   <td data-label="状态">
-                    <span class="badge" :class="d.status === 'ONLINE' ? 'badge-ok' : 'badge-warn'">{{ d.status }}</span>
+                    <span class="badge" :class="d.status === 'ONLINE' ? 'badge-ok' : (d.status === 'DISABLED' ? 'badge-err' : 'badge-warn')">{{ d.status }}</span>
                   </td>
                   <td data-label="同步游标">{{ d.last_sync_seq }}</td>
-                  <td data-label="温度 / 版本">{{ d.cpu_temp_c != null ? d.cpu_temp_c.toFixed(1) + '°C' : '-' }} · {{ d.app_version || '-' }}</td>
-                  <td data-label="远程控制" style="display: flex; gap: 0.4rem">
-                    <button type="button" class="btn btn-primary" @click="sendDeviceCmd(d.device_id, 'OPEN_DOOR')">远程开门</button>
-                    <button type="button" class="btn" @click="sendDeviceCmd(d.device_id, 'FORCE_RESYNC')">强制同步</button>
+                  <td data-label="温度 / 版本">{{ d.cpu_temp_c != null ? d.cpu_temp_c.toFixed(1) + '°C' : '-' }} · v{{ d.app_version || '-' }} / {{ d.model_version || '-' }}</td>
+                  <td data-label="远程控制" style="display: flex; gap: 0.4rem; flex-wrap: wrap">
+                    <button type="button" class="btn btn-primary" :disabled="d.status === 'DISABLED'" @click="sendDeviceCmd(d.device_id, 'OPEN_DOOR')">远程开门</button>
+                    <button type="button" class="btn" :disabled="d.status === 'DISABLED'" @click="sendDeviceCmd(d.device_id, 'FORCE_RESYNC')">强制同步</button>
+                    <button type="button" class="btn" @click="openDeviceConfig(d)">参数/状态</button>
+                    <button type="button" class="btn btn-danger" @click="removeDevice(d)">删除</button>
                   </td>
                 </tr>
                 <tr v-if="devices.length === 0">
@@ -1056,14 +1347,31 @@ onUnmounted(() => {
         </div>
 
         <div class="card" style="margin-top: 1rem">
-            <h2 id="persons-caption" style="margin-top: 0; font-size: 1.05rem">全校人员底库 ({{ persons.length }})</h2>
+            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.75rem; margin-bottom: 0.85rem">
+              <h2 id="persons-caption" style="margin: 0; font-size: 1.05rem">全校人员底库 ({{ persons.length }})</h2>
+              <form @submit.prevent="applyPersonFilter" style="display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center">
+                <input v-model="personFilter.keyword" type="search" placeholder="学号 / 姓名 / 宿舍号" aria-label="人员搜索" />
+                <select v-model="personFilter.building_id" aria-label="按楼栋筛选人员">
+                  <option value="">全部楼栋</option>
+                  <option v-for="b in buildings" :key="b.id" :value="b.id">{{ b.name }}</option>
+                </select>
+                <select v-model="personFilter.status" aria-label="按状态筛选人员">
+                  <option value="">全部状态</option>
+                  <option value="ACTIVE">在读/正常 (ACTIVE)</option>
+                  <option value="SUSPENDED">停用 (SUSPENDED)</option>
+                  <option value="GRADUATED">离校 (GRADUATED)</option>
+                </select>
+                <button type="submit" class="btn btn-primary" :disabled="busy">查询</button>
+              </form>
+            </div>
             <div tabindex="0" role="region" aria-labelledby="persons-caption" class="table-wrapper">
               <table>
                 <thead>
                   <tr>
                     <th>人员</th>
                     <th>学/工号</th>
-                    <th>性别 / 身份</th>
+                    <th>性别 / 身份 / 宿舍</th>
+                    <th>状态</th>
                     <th>特征数</th>
                     <th>操作</th>
                   </tr>
@@ -1077,14 +1385,19 @@ onUnmounted(() => {
                       </div>
                     </th>
                     <td data-label="学/工号">{{ p.person_no }}</td>
-                    <td data-label="性别 / 身份">{{ p.gender }} · {{ p.person_type }}</td>
+                    <td data-label="性别 / 身份 / 宿舍">{{ p.gender }} · {{ p.person_type }} {{ p.room_no ? '· ' + p.room_no : '' }}</td>
+                    <td data-label="状态">
+                      <span class="badge" :class="p.status === 'ACTIVE' ? 'badge-ok' : (p.status === 'SUSPENDED' ? 'badge-warn' : 'badge-err')">{{ p.status }}</span>
+                    </td>
                     <td data-label="特征数">{{ p.embedding_count }}</td>
-                    <td data-label="操作">
+                    <td data-label="操作" style="display: flex; gap: 0.4rem; flex-wrap: wrap">
+                      <button type="button" class="btn" @click="openEditPerson(p)">编辑</button>
+                      <button type="button" class="btn" @click="openPersonEmbeddings(p)">特征管理</button>
                       <button type="button" class="btn btn-danger" @click="askDeletePerson(p)">注销</button>
                     </td>
                   </tr>
                   <tr v-if="persons.length === 0">
-                    <td colspan="5" style="color: var(--muted)">暂无录入人员</td>
+                    <td colspan="6" style="color: var(--muted)">暂无录入人员</td>
                   </tr>
                 </tbody>
               </table>
@@ -1113,7 +1426,10 @@ onUnmounted(() => {
           </form>
 
           <div class="card">
-            <h2 style="margin-top: 0; font-size: 1.05rem">管理选定权限组</h2>
+            <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; margin-bottom: 0.6rem">
+              <h2 style="margin: 0; font-size: 1.05rem">管理选定权限组</h2>
+              <button v-if="selectedGroupId" type="button" class="btn btn-danger" :disabled="busy" @click="removeGroup">删除权限组</button>
+            </div>
             <div class="field">
               <label for="sel-group">选择权限组</label>
               <select id="sel-group" v-model="selectedGroupId" @change="loadGroupDetails">
@@ -1136,9 +1452,12 @@ onUnmounted(() => {
               <button type="submit" class="btn btn-primary" :disabled="busy">绑定门禁范围</button>
             </form>
 
-            <div v-if="groupDetails" style="font-size: 0.85rem; color: var(--muted)">
-              已覆盖范围：
-              <span v-for="t in groupDetails.targets" :key="t.id" class="badge" style="margin-inline-end: 0.35rem">{{ t.target_type }}: {{ t.target_name }}</span>
+            <div v-if="groupDetails" style="font-size: 0.85rem; color: var(--muted); display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center">
+              <span>已覆盖范围：</span>
+              <span v-for="t in groupDetails.targets" :key="t.id" class="badge" style="display: inline-flex; align-items: center; gap: 0.3rem">
+                <span>{{ t.target_type }}: {{ t.target_name }}</span>
+                <button type="button" aria-label="解绑范围" style="background: none; border: none; color: var(--danger); cursor: pointer; padding: 0; font-weight: 700" @click="unbindTarget(t.id)">×</button>
+              </span>
               <span v-if="groupDetails.targets.length === 0">尚未绑定门禁范围</span>
             </div>
           </div>
@@ -1334,5 +1653,132 @@ onUnmounted(() => {
       <button value="delete" class="btn btn-danger">确认注销</button>
       <button value="cancel" class="btn" autofocus>取消</button>
     </form>
+  </dialog>
+
+  <!-- Native Modal Dialog: Device Config -->
+  <dialog ref="deviceConfigDialog" aria-labelledby="dev-cfg-title">
+    <h1 id="dev-cfg-title" style="font-size: 1.15rem; margin-top: 0">设备参数与状态配置 · {{ deviceConfigForm.device_code }}</h1>
+    <form @submit.prevent="submitDeviceConfig">
+      <div class="field">
+        <label for="dc-name">点位备注名称</label>
+        <input id="dc-name" v-model="deviceConfigForm.name" type="text" autofocus />
+      </div>
+      <div class="field">
+        <label for="dc-bldg">归属楼栋</label>
+        <select id="dc-bldg" v-model="deviceConfigForm.building_id" required>
+          <option v-for="b in buildings" :key="b.id" :value="b.id">{{ b.name }} ({{ b.code }})</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="dc-dir">通行方向</label>
+        <select id="dc-dir" v-model="deviceConfigForm.direction">
+          <option value="IN">进门 (IN)</option>
+          <option value="OUT">出门 (OUT)</option>
+          <option value="BOTH">双向 (BOTH)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="dc-status">设备启停状态</label>
+        <select id="dc-status" v-model="deviceConfigForm.status">
+          <option value="ONLINE">启用 (NORMAL)</option>
+          <option value="DISABLED">禁用 (DISABLED)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="dc-live">活体判定阈值 (0.20 ~ 0.95)</label>
+        <input id="dc-live" v-model.number="deviceConfigForm.liveness_threshold" type="number" step="0.01" min="0.20" max="0.95" required />
+      </div>
+      <div class="field">
+        <label for="dc-match">人脸相似度阈值 (0.20 ~ 0.85)</label>
+        <input id="dc-match" v-model.number="deviceConfigForm.match_threshold" type="number" step="0.005" min="0.20" max="0.85" required />
+      </div>
+      <div class="field">
+        <label for="dc-cd">同人识别冷却时间 (1 ~ 60 秒)</label>
+        <input id="dc-cd" v-model.number="deviceConfigForm.cooldown_sec" type="number" min="1" max="60" required />
+      </div>
+      <div style="display: flex; justify-content: flex-end; gap: 0.5rem">
+        <button type="button" class="btn" @click="deviceConfigDialog?.close()">取消</button>
+        <button type="submit" class="btn btn-primary" :disabled="busy">保存并下发</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Native Modal Dialog: Edit Person -->
+  <dialog ref="editPersonDialog" aria-labelledby="edit-person-title">
+    <h1 id="edit-person-title" style="font-size: 1.15rem; margin-top: 0">编辑人员资料 · {{ editPersonForm.person_no }}</h1>
+    <form @submit.prevent="submitEditPerson">
+      <div class="field">
+        <label for="ep-name">姓名</label>
+        <input id="ep-name" v-model="editPersonForm.name" type="text" required autofocus />
+      </div>
+      <div class="field">
+        <label for="ep-gender">性别</label>
+        <select id="ep-gender" v-model="editPersonForm.gender">
+          <option value="M">男 (M)</option>
+          <option value="F">女 (F)</option>
+          <option value="U">未指定 (U)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="ep-type">身份</label>
+        <select id="ep-type" v-model="editPersonForm.person_type">
+          <option value="STUDENT">在校学生</option>
+          <option value="DORM_STAFF">宿管/辅导员</option>
+          <option value="MAINTENANCE">维修/保洁</option>
+          <option value="VISITOR">临时访客</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="ep-dept">学院 / 部门</label>
+        <input id="ep-dept" v-model="editPersonForm.department" type="text" />
+      </div>
+      <div class="field">
+        <label for="ep-bldg">归属楼栋</label>
+        <select id="ep-bldg" v-model="editPersonForm.home_building_id">
+          <option value="">不限</option>
+          <option v-for="b in buildings" :key="b.id" :value="b.id">{{ b.name }} ({{ b.gender_policy }})</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="ep-room">宿舍号</label>
+        <input id="ep-room" v-model="editPersonForm.room_no" type="text" />
+      </div>
+      <div class="field">
+        <label for="ep-status">授权状态（非 ACTIVE 将自动从门禁移除）</label>
+        <select id="ep-status" v-model="editPersonForm.status">
+          <option value="ACTIVE">正常 (ACTIVE)</option>
+          <option value="SUSPENDED">停用 (SUSPENDED)</option>
+          <option value="GRADUATED">离校 (GRADUATED)</option>
+        </select>
+      </div>
+      <div style="display: flex; justify-content: flex-end; gap: 0.5rem">
+        <button type="button" class="btn" @click="editPersonDialog?.close()">取消</button>
+        <button type="submit" class="btn btn-primary" :disabled="busy">保存并同步</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Native Modal Dialog: Person Embeddings -->
+  <dialog ref="embeddingsDialog" aria-labelledby="emb-dialog-title">
+    <h1 id="emb-dialog-title" style="font-size: 1.15rem; margin-top: 0">多角度人脸特征 · {{ activeEmbeddingsPerson?.name }}</h1>
+    <form @submit.prevent="submitAddEmbedding" style="margin-bottom: 1rem">
+      <div class="field">
+        <label for="emb-file">追加正面/微侧脸照片（提升复杂光线通过率）</label>
+        <input id="emb-file" type="file" accept="image/*" required @change="onExtraEmbeddingSelected" />
+      </div>
+      <button type="submit" class="btn btn-primary" :disabled="busy || !newEmbeddingPhoto">提取并追加特征</button>
+    </form>
+    <div style="display: flex; flex-direction: column; gap: 0.5rem; max-height: 220px; overflow: auto; margin-bottom: 1rem">
+      <div v-for="e in activeEmbeddings" :key="e.embedding_uuid" class="card" style="padding: 0.65rem; display: flex; justify-content: space-between; align-items: center; gap: 0.5rem">
+        <div style="font-size: 0.82rem">
+          <div>{{ e.model_version }} ({{ e.dim }}维) · 质量分 {{ e.quality_score.toFixed(2) }}</div>
+          <div style="color: var(--muted)">{{ fmtTime(e.created_at) }}</div>
+        </div>
+        <button type="button" class="btn btn-danger" :disabled="busy || activeEmbeddings.length <= 1" @click="removeEmbedding(e.embedding_uuid)">移除</button>
+      </div>
+    </div>
+    <div style="display: flex; justify-content: flex-end">
+      <button type="button" class="btn" autofocus @click="embeddingsDialog?.close()">关闭</button>
+    </div>
   </dialog>
 </template>
