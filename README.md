@@ -125,9 +125,17 @@ docker compose up -d --build
 - Mosquitto MQTT：`1883`
 - PostgreSQL 17：`5432`
 
-可通过环境变量（`POSTGRES_PASSWORD`、`HUB_JWT_SECRET`、`HUB_ADMIN_USER`、`HUB_ADMIN_PASS` 等）覆盖默认凭据。
+可通过 [deploy/.env.example](deploy/.env.example) 复制为 `.env` 覆盖 `POSTGRES_PASSWORD`、`HUB_JWT_SECRET`、`HUB_ADMIN_USER`、`HUB_ADMIN_PASS`、`PG_PORT`/`MQTT_PORT`/`HUB_PORT` 等配置；若需关闭 MQTT 匿名访问，可使用 `deploy/setup_mqtt_auth.sh` 生成密码文件并设置 `MOSQUITTO_CONF=./mosquitto.auth.conf` 与 `HUB_MQTT_USER`/`HUB_MQTT_PASS`（边缘端与 `updater` 支持 `FACESENTINEL_MQTT_USER`/`FACESENTINEL_MQTT_PASS`）。
 
-## 端到端测试脚本
+## 单元测试与端到端脚本
+
+一键运行全量单元测试（Go `hub`/`updater` + Web Vitest + C++/Qt CTest + `qmllint`）与端到端回归：
+
+```powershell
+.\scripts\verify_all.ps1
+```
+
+也可按需单独执行各回归脚本：
 
 ```powershell
 .\scripts\test_hub_e2e.ps1

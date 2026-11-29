@@ -35,7 +35,7 @@ if(BUILD_EDGE_APP)
     add_subdirectory(app)
 endif()
 
-if(BUILD_TESTS)
+if(BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/CMakeLists.txt")
     find_package(Qt6 6.5 QUIET COMPONENTS Test)
     if(Qt6Test_FOUND)
         enable_testing()

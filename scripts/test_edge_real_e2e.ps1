@@ -75,11 +75,33 @@ try {
 
     $cmdRes = Invoke-RestMethod -Uri "$hubBase/admin/devices/$($dev.device_id)/command" -Method Post -Headers $adminHeaders -ContentType "application/json" -Body '{"action":"OPEN_DOOR","params":{"duration_ms":2000},"ttl_sec":30}'
     Write-Host "REMOTE OPEN_DOOR VIA MQTT:" ($cmdRes | ConvertTo-Json -Compress)
-    Start-Sleep -Seconds 1
+
+    $cfgRes = Invoke-RestMethod -Uri "$hubBase/admin/devices/$($dev.device_id)" -Method Patch -Headers $adminHeaders -ContentType "application/json" -Body '{"liveness_threshold":0.61,"match_threshold":0.41,"cooldown_sec":7}'
+    $cfgApplied = $false
+    for ($i = 0; $i -lt 15; $i++) {
+        $st = Invoke-RestMethod -Uri "http://127.0.0.1:28091/api/stats" -Method Get -TimeoutSec 2
+        if ([Math]::Abs($st.liveness_threshold - 0.61) -lt 0.01 -and $st.cooldown_sec -eq 7) {
+            $cfgApplied = $true
+            Write-Host "REMOTE UPDATE_CONFIG VIA MQTT OK:" ($st | ConvertTo-Json -Compress)
+            break
+        }
+        Start-Sleep -Milliseconds 300
+    }
+    if (-not $cfgApplied) { throw "Edge app did not apply UPDATE_CONFIG from Hub" }
 } finally {
-    if ($appProc -and -not $appProc.HasExited) { Stop-Process -Id $appProc.Id -Force }
-    if ($hubProc -and -not $hubProc.HasExited) { Stop-Process -Id $hubProc.Id -Force }
-    if ($extProc -and -not $extProc.HasExited) { Stop-Process -Id $extProc.Id -Force }
-    if (Test-Path $testDataDir) { Remove-Item -Recurse -Force $testDataDir }
+    if ($appProc -and -not $appProc.HasExited) {
+        Stop-Process -Id $appProc.Id -Force
+        $appProc.WaitForExit(3000) | Out-Null
+    }
+    if ($hubProc -and -not $hubProc.HasExited) {
+        Stop-Process -Id $hubProc.Id -Force
+        $hubProc.WaitForExit(3000) | Out-Null
+    }
+    if ($extProc -and -not $extProc.HasExited) {
+        Stop-Process -Id $extProc.Id -Force
+        $extProc.WaitForExit(3000) | Out-Null
+    }
+    Start-Sleep -Milliseconds 200
+    if (Test-Path $testDataDir) { Remove-Item -Recurse -Force $testDataDir -ErrorAction SilentlyContinue }
     Remove-Item Env:HUB_HTTP_ADDR, Env:QT_QPA_PLATFORM, Env:FACESENTINEL_HUB_URL, Env:FACESENTINEL_MQTT_BROKER, Env:FACESENTINEL_PORT, Env:FACESENTINEL_WS_PORT, Env:FACESENTINEL_DATA_DIR -ErrorAction SilentlyContinue
 }
