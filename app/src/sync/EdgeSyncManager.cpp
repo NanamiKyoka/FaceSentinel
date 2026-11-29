@@ -356,6 +356,13 @@ void EdgeSyncManager::connectMqtt()
     connOpts.maxRetryInterval = 30;
     connOpts.will = &willOpts;
 
+    m_mqttUserUtf8 = qEnvironmentVariable("FACESENTINEL_MQTT_USER").trimmed().toUtf8();
+    m_mqttPassUtf8 = qEnvironmentVariable("FACESENTINEL_MQTT_PASS").toUtf8();
+    if (!m_mqttUserUtf8.isEmpty()) {
+        connOpts.username = m_mqttUserUtf8.constData();
+        connOpts.password = m_mqttPassUtf8.constData();
+    }
+
     const int rc = MQTTAsync_connect(m_mqtt, &connOpts);
     if (rc != MQTTASYNC_SUCCESS) {
         qWarning() << "MQTTAsync_connect init failed rc=" << rc;

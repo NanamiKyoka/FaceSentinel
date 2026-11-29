@@ -12,7 +12,10 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-var ErrInvalidCredentials = errors.New("invalid username or password")
+var (
+	ErrInvalidCredentials = errors.New("invalid username or password")
+	ErrWeakPassword       = errors.New("new password must be at least 8 characters")
+)
 
 type AdminClaims struct {
 	UserID   uuid.UUID `json:"uid"`
@@ -79,4 +82,27 @@ func (s *AuthService) ParseToken(tokenStr string) (*AdminClaims, error) {
 		return nil, ErrInvalidCredentials
 	}
 	return claims, nil
+}
+
+func (s *AuthService) ChangePassword(ctx context.Context, userID uuid.UUID, oldPassword, newPassword string) error {
+	if len(newPassword) < 8 {
+		return ErrWeakPassword
+	}
+	var currentHash string
+	err := s.pool.QueryRow(ctx, `SELECT password_hash FROM admin_users WHERE id = $1`, userID).Scan(&currentHash)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrInvalidCredentials
+	}
+	if err != nil {
+		return err
+	}
+	if err := bcrypt.CompareHashAndPassword([]byte(currentHash), []byte(oldPassword)); err != nil {
+		return ErrInvalidCredentials
+	}
+	newHash, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcrypt.DefaultCost)
+	if err != nil {
+		return err
+	}
+	_, err = s.pool.Exec(ctx, `UPDATE admin_users SET password_hash = $1 WHERE id = $2`, string(newHash), userID)
+	return err
 }

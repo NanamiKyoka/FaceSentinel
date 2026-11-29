@@ -88,6 +88,8 @@ private:
     MQTTAsync m_mqtt = nullptr;
     QByteArray m_willTopicUtf8;
     QByteArray m_willPayloadUtf8;
+    QByteArray m_mqttUserUtf8;
+    QByteArray m_mqttPassUtf8;
 
     bool m_started = false;
     bool m_hubOnline = false;

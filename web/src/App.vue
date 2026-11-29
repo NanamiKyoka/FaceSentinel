@@ -125,6 +125,9 @@ const activeEmbeddingsPerson = ref<PersonItem | null>(null)
 const activeEmbeddings = ref<EmbeddingItem[]>([])
 const newEmbeddingPhoto = ref<File | null>(null)
 
+const changePwdDialog = ref<HTMLDialogElement | null>(null)
+const changePwdForm = ref({ old_password: '', new_password: '', confirm_password: '' })
+
 let refreshTimer: number | undefined
 
 const unresolvedAlerts = computed(() => alerts.value.filter((a) => !a.resolved))
@@ -225,6 +228,32 @@ async function handleLogin() {
 function handleLogout() {
   setToken('')
   token.value = ''
+}
+
+function openChangePassword() {
+  changePwdForm.value = { old_password: '', new_password: '', confirm_password: '' }
+  changePwdDialog.value?.showModal()
+}
+
+async function submitChangePassword() {
+  if (changePwdForm.value.new_password.length < 8) {
+    notifyError(new Error('新密码长度至少 8 位'))
+    return
+  }
+  if (changePwdForm.value.new_password !== changePwdForm.value.confirm_password) {
+    notifyError(new Error('两次输入的新密码不一致'))
+    return
+  }
+  busy.value = true
+  try {
+    await api.changePassword(changePwdForm.value.old_password, changePwdForm.value.new_password)
+    changePwdDialog.value?.close()
+    notify('管理员密码已更新')
+  } catch (err) {
+    notifyError(err)
+  } finally {
+    busy.value = false
+  }
 }
 
 async function submitZone() {
@@ -868,6 +897,7 @@ onUnmounted(() => {
 
       <div style="margin-top: auto; display: flex; flex-direction: column; gap: 0.5rem">
         <button type="button" class="btn" @click="loadAll">刷新数据</button>
+        <button type="button" class="btn" @click="openChangePassword">修改密码</button>
         <button type="button" class="btn" @click="handleLogout">退出登录</button>
       </div>
     </aside>
@@ -1780,5 +1810,28 @@ onUnmounted(() => {
     <div style="display: flex; justify-content: flex-end">
       <button type="button" class="btn" autofocus @click="embeddingsDialog?.close()">关闭</button>
     </div>
+  </dialog>
+
+  <!-- Native Modal Dialog: Change Password -->
+  <dialog ref="changePwdDialog" aria-labelledby="pwd-dialog-title">
+    <h1 id="pwd-dialog-title" style="font-size: 1.15rem; margin-top: 0">修改管理员密码</h1>
+    <form @submit.prevent="submitChangePassword">
+      <div class="field">
+        <label for="cp-old">当前密码</label>
+        <input id="cp-old" v-model="changePwdForm.old_password" type="password" autocomplete="current-password" required autofocus />
+      </div>
+      <div class="field">
+        <label for="cp-new">新密码（至少 8 位）</label>
+        <input id="cp-new" v-model="changePwdForm.new_password" type="password" autocomplete="new-password" minlength="8" required />
+      </div>
+      <div class="field">
+        <label for="cp-confirm">确认新密码</label>
+        <input id="cp-confirm" v-model="changePwdForm.confirm_password" type="password" autocomplete="new-password" minlength="8" required />
+      </div>
+      <div style="display: flex; justify-content: flex-end; gap: 0.5rem">
+        <button type="button" class="btn" @click="changePwdDialog?.close()">取消</button>
+        <button type="submit" class="btn btn-primary" :disabled="busy">确认修改</button>
+      </div>
+    </form>
   </dialog>
 </template>

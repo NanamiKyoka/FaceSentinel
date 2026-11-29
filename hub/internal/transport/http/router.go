@@ -66,6 +66,7 @@ func NewRouter(
 	}
 
 	r := gin.New()
+	r.MaxMultipartMemory = 32 << 20
 	r.Use(gin.Logger(), gin.Recovery())
 
 	v1 := r.Group("/api/v1")
@@ -95,6 +96,7 @@ func NewRouter(
 	admin := v1.Group("/admin")
 	admin.Use(s.adminAuthMiddleware())
 	{
+		admin.POST("/change-password", s.handleChangePassword)
 		admin.GET("/overview", s.handleOverview)
 		admin.GET("/zones", s.handleListZones)
 		admin.POST("/zones", s.handleCreateZone)
@@ -264,6 +266,36 @@ func (s *Server) handleAdminLogin(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"access_token": token, "token_type": "Bearer"})
+}
+
+func (s *Server) handleChangePassword(c *gin.Context) {
+	claims, ok := c.MustGet("adminClaims").(*service.AdminClaims)
+	if !ok || claims == nil {
+		c.JSON(http.StatusUnauthorized, gin.H{"detail": "invalid admin session"})
+		return
+	}
+	var req struct {
+		OldPassword string `json:"old_password" binding:"required"`
+		NewPassword string `json:"new_password" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"detail": err.Error()})
+		return
+	}
+	err := s.auth.ChangePassword(c.Request.Context(), claims.UserID, req.OldPassword, req.NewPassword)
+	if errors.Is(err, service.ErrInvalidCredentials) {
+		c.JSON(http.StatusUnauthorized, gin.H{"detail": "原密码错误"})
+		return
+	}
+	if errors.Is(err, service.ErrWeakPassword) {
+		c.JSON(http.StatusBadRequest, gin.H{"detail": err.Error()})
+		return
+	}
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"detail": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"changed": true})
 }
 
 func (s *Server) handleOverview(c *gin.Context) {
@@ -529,9 +561,13 @@ func (s *Server) handleEnrollPerson(c *gin.Context) {
 		return
 	}
 	defer f.Close()
-	photoBytes, err := io.ReadAll(f)
+	photoBytes, err := io.ReadAll(io.LimitReader(f, 16*1024*1024+1))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"detail": err.Error()})
+		return
+	}
+	if len(photoBytes) > 16*1024*1024 {
+		c.JSON(http.StatusRequestEntityTooLarge, gin.H{"detail": "photo exceeds 16MB limit"})
 		return
 	}
 
@@ -1082,15 +1118,23 @@ func (s *Server) handleSnapshotUpload(c *gin.Context) {
 			return
 		}
 		defer f.Close()
-		jpegBytes, err = io.ReadAll(f)
+		jpegBytes, err = io.ReadAll(io.LimitReader(f, 8*1024*1024+1))
 		if err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"detail": err.Error()})
 			return
 		}
+		if len(jpegBytes) > 8*1024*1024 {
+			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"detail": "snapshot exceeds 8MB limit"})
+			return
+		}
 	} else {
-		jpegBytes, err = io.ReadAll(c.Request.Body)
+		jpegBytes, err = io.ReadAll(io.LimitReader(c.Request.Body, 8*1024*1024+1))
 		if err != nil || len(jpegBytes) == 0 {
 			c.JSON(http.StatusBadRequest, gin.H{"detail": "empty snapshot body"})
+			return
+		}
+		if len(jpegBytes) > 8*1024*1024 {
+			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"detail": "snapshot exceeds 8MB limit"})
 			return
 		}
 	}
@@ -1251,9 +1295,13 @@ func (s *Server) handleCreateOtaRelease(c *gin.Context) {
 		return
 	}
 	defer f.Close()
-	data, err := io.ReadAll(f)
+	data, err := io.ReadAll(io.LimitReader(f, 256*1024*1024+1))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"detail": err.Error()})
+		return
+	}
+	if len(data) > 256*1024*1024 {
+		c.JSON(http.StatusRequestEntityTooLarge, gin.H{"detail": "ota package exceeds 256MB limit"})
 		return
 	}
 	rel, err := s.ota.CreateRelease(

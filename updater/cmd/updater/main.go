@@ -547,10 +547,14 @@ func main() {
 	cmdTopic := fmt.Sprintf("campus/edge/%s/cmd", cfg.DeviceID)
 	opts := pahomqtt.NewClientOptions().
 		AddBroker(cfg.MQTTBroker).
-		SetClientID("fs-updater-"+cfg.DeviceID).
+		SetClientID("fs-updater-" + cfg.DeviceID).
 		SetAutoReconnect(true).
-		SetConnectRetry(true).
-		SetOnConnectHandler(func(c pahomqtt.Client) {
+		SetConnectRetry(true)
+	if mqttUser := os.Getenv("FACESENTINEL_MQTT_USER"); mqttUser != "" {
+		opts.SetUsername(mqttUser)
+		opts.SetPassword(os.Getenv("FACESENTINEL_MQTT_PASS"))
+	}
+	opts.SetOnConnectHandler(func(c pahomqtt.Client) {
 			c.Subscribe(cmdTopic, 1, func(_ pahomqtt.Client, msg pahomqtt.Message) {
 				var cmd EdgeCommand
 				if json.Unmarshal(msg.Payload(), &cmd) != nil {

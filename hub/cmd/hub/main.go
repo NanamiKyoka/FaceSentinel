@@ -52,6 +52,11 @@ func main() {
 	}
 
 	extClient := extractor.NewClient(cfg.ExtractorURL)
+	if cfg.JWTSecret == "facesentinel-dev-jwt-secret-change-in-prod" ||
+		cfg.JWTSecret == "facesentinel-change-me-in-production" ||
+		len(cfg.JWTSecret) < 16 {
+		log.Printf("WARNING: HUB_JWT_SECRET is using a weak or default secret; override HUB_JWT_SECRET in production")
+	}
 	authSvc := service.NewAuthService(pool, cfg.JWTSecret)
 	spaceSvc := service.NewSpaceService(pool)
 	deviceSvc := service.NewDeviceService(pool, mqttClient)

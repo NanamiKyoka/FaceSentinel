@@ -262,6 +262,12 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username, password }),
     }),
+  changePassword: (old_password: string, new_password: string) =>
+    request<{ changed: boolean }>('/admin/change-password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ old_password, new_password }),
+    }),
   overview: () => request<OverviewStats>('/admin/overview'),
   zones: () => request<Zone[]>('/admin/zones'),
   createZone: (body: { code: string; name: string; description: string }) =>
