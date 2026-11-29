@@ -12,12 +12,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"facesentinel/hub/internal/mqtt"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -113,8 +113,12 @@ func (s *OtaService) PublicKeyBase64() string {
 }
 
 func (s *OtaService) CreateRelease(ctx context.Context, artifactType, version, arch, minCompat string, fileBytes []byte) (*OtaRelease, error) {
+	artifactType = strings.ToUpper(strings.TrimSpace(artifactType))
 	if artifactType == "" {
 		artifactType = "APP"
+	}
+	if artifactType != "APP" && artifactType != "MODEL" && artifactType != "CFG" {
+		return nil, fmt.Errorf("unsupported artifact_type: %s", artifactType)
 	}
 	if arch == "" {
 		arch = "linux-arm64"
@@ -303,32 +307,46 @@ func (s *OtaService) GetArtifactPath(ctx context.Context, releaseID uuid.UUID) (
 }
 
 func (s *OtaService) ReportStatus(ctx context.Context, auth DeviceAuth, taskUUID uuid.UUID, releaseID uuid.UUID, status, toVersion, errMsg string) error {
-	tag, err := s.pool.Exec(ctx,
-		`UPDATE ota_device_tasks
+	var artifactType string
+	err := s.pool.QueryRow(ctx,
+		`UPDATE ota_device_tasks t
 		 SET status = $1, error_msg = $2, updated_at = NOW()
-		 WHERE task_uuid = $3 AND device_id = $4`,
+		 FROM ota_releases r
+		 WHERE t.release_id = r.release_id AND t.task_uuid = $3 AND t.device_id = $4
+		 RETURNING r.artifact_type`,
 		status, errMsg, taskUUID, auth.DeviceID,
-	)
+	).Scan(&artifactType)
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() == 0 {
-		return pgx.ErrNoRows
-	}
 
 	if status == "HEALTHY" && toVersion != "" {
-		_, _ = s.pool.Exec(ctx,
-			`UPDATE devices SET app_version = $1, updated_at = NOW() WHERE device_id = $2`,
-			toVersion, auth.DeviceID,
-		)
+		switch artifactType {
+		case "APP":
+			_, _ = s.pool.Exec(ctx,
+				`UPDATE devices SET app_version = $1, updated_at = NOW() WHERE device_id = $2`,
+				toVersion, auth.DeviceID,
+			)
+		case "MODEL":
+			_, _ = s.pool.Exec(ctx,
+				`UPDATE devices SET model_version = $1, updated_at = NOW() WHERE device_id = $2`,
+				toVersion, auth.DeviceID,
+			)
+		default:
+			_, _ = s.pool.Exec(ctx,
+				`UPDATE devices SET updated_at = NOW() WHERE device_id = $1`,
+				auth.DeviceID,
+			)
+		}
 	}
 
 	if status == "ROLLED_BACK" || status == "FAILED" {
 		detail, _ := json.Marshal(map[string]any{
-			"release_id": releaseID.String(),
-			"task_uuid":  taskUUID.String(),
-			"to_version": toVersion,
-			"error_msg":  errMsg,
+			"artifact_type": artifactType,
+			"release_id":    releaseID.String(),
+			"task_uuid":     taskUUID.String(),
+			"to_version":    toVersion,
+			"error_msg":     errMsg,
 		})
 		_, _ = s.pool.Exec(ctx,
 			`INSERT INTO device_alerts (alert_uuid, device_id, alert_type, severity, detail_json, occurred_at)

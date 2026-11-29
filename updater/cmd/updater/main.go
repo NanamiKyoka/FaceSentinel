@@ -263,6 +263,136 @@ func WaitForHealth(ctx context.Context, client *http.Client, endpoint string, ti
 	return fmt.Errorf("health check timeout after %ds", timeoutSec)
 }
 
+func fileExists(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
+}
+
+func dirExists(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
+}
+
+func hasOnnxFiles(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if !e.IsDir() && strings.EqualFold(filepath.Ext(e.Name()), ".onnx") {
+			return true
+		}
+	}
+	return false
+}
+
+func copyFileMode(src, dst string, mode os.FileMode) error {
+	data, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(dst, data, mode)
+}
+
+func ensureBaselineSymlink(linkPath, fallbackDir string) (string, error) {
+	info, err := os.Lstat(linkPath)
+	if err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return os.Readlink(linkPath)
+		}
+		if info.IsDir() {
+			if err := os.MkdirAll(filepath.Dir(fallbackDir), 0o755); err != nil {
+				return "", err
+			}
+			_ = os.RemoveAll(fallbackDir)
+			if err := os.Rename(linkPath, fallbackDir); err != nil {
+				return "", err
+			}
+			if err := os.Symlink(fallbackDir, linkPath); err != nil {
+				_ = os.Rename(fallbackDir, linkPath)
+				return "", err
+			}
+			return fallbackDir, nil
+		}
+	}
+	return "", nil
+}
+
+type cfgBackupEntry struct {
+	targetPath string
+	existed    bool
+	prevData   []byte
+	prevMode   os.FileMode
+}
+
+func applyCfgDirectory(releaseDir, dataDir string) ([]cfgBackupEntry, error) {
+	srcRoot := releaseDir
+	if sub := filepath.Join(releaseDir, "data"); dirExists(sub) {
+		entries, err := os.ReadDir(releaseDir)
+		if err == nil && len(entries) == 1 {
+			srcRoot = sub
+		}
+	}
+
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		return nil, err
+	}
+
+	var backups []cfgBackupEntry
+	err := filepath.Walk(srcRoot, func(srcPath string, info os.FileInfo, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if info.IsDir() {
+			return nil
+		}
+		rel, err := filepath.Rel(srcRoot, srcPath)
+		if err != nil {
+			return err
+		}
+		base := filepath.Base(rel)
+		if base == "device.json" || strings.HasSuffix(base, ".db") || strings.HasSuffix(base, ".db-wal") || strings.HasSuffix(base, ".db-shm") {
+			return nil
+		}
+		dstPath := filepath.Join(dataDir, rel)
+		entry := cfgBackupEntry{targetPath: dstPath}
+		if prevInfo, statErr := os.Stat(dstPath); statErr == nil && !prevInfo.IsDir() {
+			if prevBytes, readErr := os.ReadFile(dstPath); readErr == nil {
+				entry.existed = true
+				entry.prevData = prevBytes
+				entry.prevMode = prevInfo.Mode()
+			}
+		}
+		backups = append(backups, entry)
+		return copyFileMode(srcPath, dstPath, info.Mode()&0o777)
+	})
+	if err != nil {
+		restoreCfgBackup(backups)
+		return nil, err
+	}
+	if len(backups) == 0 {
+		return nil, errors.New("cfg package contains no applicable config files")
+	}
+	return backups, nil
+}
+
+func restoreCfgBackup(backups []cfgBackupEntry) {
+	for _, b := range backups {
+		if b.existed {
+			mode := b.prevMode
+			if mode == 0 {
+				mode = 0o644
+			}
+			_ = os.WriteFile(b.targetPath, b.prevData, mode)
+		} else {
+			_ = os.Remove(b.targetPath)
+		}
+	}
+}
+
 func (u *Updater) ApplyManifest(ctx context.Context, cfg *DeviceConfig, manifestURL string) error {
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -276,6 +406,11 @@ func (u *Updater) ApplyManifest(ctx context.Context, cfg *DeviceConfig, manifest
 		return err
 	}
 
+	artifactType := strings.ToUpper(strings.TrimSpace(m.ArtifactType))
+	if artifactType == "" {
+		artifactType = "APP"
+	}
+
 	u.reportStatus(cfg, m.TaskUUID, m.ReleaseID, "DOWNLOADING", m.Version, "")
 	archiveBytes, err := u.edgeGet(cfg, m.DownloadURL)
 	if err != nil {
@@ -284,22 +419,78 @@ func (u *Updater) ApplyManifest(ctx context.Context, cfg *DeviceConfig, manifest
 	}
 
 	u.reportStatus(cfg, m.TaskUUID, m.ReleaseID, "VERIFYING", m.Version, "")
-	releaseDir := filepath.Join(u.baseDir, "releases", fmt.Sprintf("%s-%s", strings.ToLower(m.ArtifactType), m.Version))
+	releaseDir := filepath.Join(u.baseDir, "releases", fmt.Sprintf("%s-%s", strings.ToLower(artifactType), m.Version))
 	if err := VerifyAndExtractTarGz(archiveBytes, m.SHA256, m.Ed25519Sig, m.Ed25519Pub, releaseDir); err != nil {
 		u.reportStatus(cfg, m.TaskUUID, m.ReleaseID, "FAILED", m.Version, err.Error())
 		return err
 	}
 
-	currentLink := filepath.Join(u.baseDir, "current")
-	prevTarget, err := AtomicSymlinkSwap(currentLink, releaseDir)
-	if err != nil {
+	var rollbackFn func()
+	switch artifactType {
+	case "APP":
+		currentLink := filepath.Join(u.baseDir, "current")
+		prevTarget, swapErr := AtomicSymlinkSwap(currentLink, releaseDir)
+		if swapErr != nil {
+			u.reportStatus(cfg, m.TaskUUID, m.ReleaseID, "FAILED", m.Version, swapErr.Error())
+			return swapErr
+		}
+		rollbackFn = func() {
+			if prevTarget != "" {
+				_, _ = AtomicSymlinkSwap(currentLink, prevTarget)
+			}
+		}
+
+	case "MODEL":
+		modelTarget := releaseDir
+		if !hasOnnxFiles(releaseDir) && dirExists(filepath.Join(releaseDir, "models")) && hasOnnxFiles(filepath.Join(releaseDir, "models")) {
+			modelTarget = filepath.Join(releaseDir, "models")
+		}
+		if !hasOnnxFiles(modelTarget) {
+			err := errors.New("model package contains no .onnx weights")
+			u.reportStatus(cfg, m.TaskUUID, m.ReleaseID, "FAILED", m.Version, err.Error())
+			return err
+		}
+		modelsLink := filepath.Join(u.baseDir, "models")
+		baselineDir := filepath.Join(u.baseDir, "releases", fmt.Sprintf("model-baseline-%d", time.Now().Unix()))
+		if _, baseErr := ensureBaselineSymlink(modelsLink, baselineDir); baseErr != nil {
+			u.reportStatus(cfg, m.TaskUUID, m.ReleaseID, "FAILED", m.Version, baseErr.Error())
+			return baseErr
+		}
+		prevTarget, swapErr := AtomicSymlinkSwap(modelsLink, modelTarget)
+		if swapErr != nil {
+			u.reportStatus(cfg, m.TaskUUID, m.ReleaseID, "FAILED", m.Version, swapErr.Error())
+			return swapErr
+		}
+		rollbackFn = func() {
+			if prevTarget != "" {
+				_, _ = AtomicSymlinkSwap(modelsLink, prevTarget)
+			}
+		}
+
+	case "CFG":
+		backups, applyErr := applyCfgDirectory(releaseDir, u.dataDir)
+		if applyErr != nil {
+			u.reportStatus(cfg, m.TaskUUID, m.ReleaseID, "FAILED", m.Version, applyErr.Error())
+			return applyErr
+		}
+		cfgLink := filepath.Join(u.baseDir, "cfg_current")
+		prevTarget, _ := AtomicSymlinkSwap(cfgLink, releaseDir)
+		rollbackFn = func() {
+			restoreCfgBackup(backups)
+			if prevTarget != "" {
+				_, _ = AtomicSymlinkSwap(cfgLink, prevTarget)
+			}
+		}
+
+	default:
+		err := fmt.Errorf("unsupported artifact_type: %s", artifactType)
 		u.reportStatus(cfg, m.TaskUUID, m.ReleaseID, "FAILED", m.Version, err.Error())
 		return err
 	}
 
 	if err := u.restartService(u.serviceName); err != nil {
-		if prevTarget != "" {
-			_, _ = AtomicSymlinkSwap(currentLink, prevTarget)
+		if rollbackFn != nil {
+			rollbackFn()
 			_ = u.restartService(u.serviceName)
 		}
 		u.reportStatus(cfg, m.TaskUUID, m.ReleaseID, "ROLLED_BACK", m.Version, "service restart failed: "+err.Error())
@@ -313,8 +504,8 @@ func (u *Updater) ApplyManifest(ctx context.Context, cfg *DeviceConfig, manifest
 		healthEndpoint = "http://127.0.0.1:8000/api/health"
 	}
 	if err := WaitForHealth(ctx, u.httpClient, healthEndpoint, m.HealthCheck.TimeoutSec, m.HealthCheck.RequireEngine); err != nil {
-		if prevTarget != "" {
-			_, _ = AtomicSymlinkSwap(currentLink, prevTarget)
+		if rollbackFn != nil {
+			rollbackFn()
 			_ = u.restartService(u.serviceName)
 		}
 		u.reportStatus(cfg, m.TaskUUID, m.ReleaseID, "ROLLED_BACK", m.Version, err.Error())

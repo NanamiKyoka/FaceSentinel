@@ -114,11 +114,25 @@ func (c *Client) handleMessage(_ pahomqtt.Client, msg pahomqtt.Message) {
 		)
 		if status == "OFFLINE" && p.Reason != "" {
 			detail, _ := json.Marshal(p)
-			_, _ = c.pool.Exec(ctx,
-				`INSERT INTO device_alerts (alert_uuid, device_id, alert_type, severity, detail_json, occurred_at)
-				 VALUES ($1, $2, 'OFFLINE', 'WARN', $3, NOW())`,
-				uuid.New(), deviceID, detail,
-			)
+			var existingAlertID uuid.UUID
+			findErr := c.pool.QueryRow(ctx,
+				`SELECT alert_uuid FROM device_alerts
+				 WHERE device_id = $1 AND alert_type = 'OFFLINE' AND resolved = FALSE
+				 ORDER BY occurred_at DESC LIMIT 1`,
+				deviceID,
+			).Scan(&existingAlertID)
+			if findErr == nil {
+				_, _ = c.pool.Exec(ctx,
+					`UPDATE device_alerts SET detail_json = $1, occurred_at = NOW() WHERE alert_uuid = $2`,
+					detail, existingAlertID,
+				)
+			} else {
+				_, _ = c.pool.Exec(ctx,
+					`INSERT INTO device_alerts (alert_uuid, device_id, alert_type, severity, detail_json, occurred_at)
+					 VALUES ($1, $2, 'OFFLINE', 'WARN', $3, NOW())`,
+					uuid.New(), deviceID, detail,
+				)
+			}
 		}
 
 	case "telemetry":

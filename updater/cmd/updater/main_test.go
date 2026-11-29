@@ -20,21 +20,23 @@ import (
 	"testing"
 )
 
-func buildSignedTarGz(t *testing.T, content string) ([]byte, string, string, string) {
+func buildSignedTarGzFiles(t *testing.T, files map[string]string) ([]byte, string, string, string) {
 	t.Helper()
 	var buf bytes.Buffer
 	gw := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gw)
-	data := []byte(content)
-	if err := tw.WriteHeader(&tar.Header{
-		Name: "bin/facesentinel_app",
-		Mode: 0o755,
-		Size: int64(len(data)),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tw.Write(data); err != nil {
-		t.Fatal(err)
+	for name, content := range files {
+		data := []byte(content)
+		if err := tw.WriteHeader(&tar.Header{
+			Name: name,
+			Mode: 0o644,
+			Size: int64(len(data)),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(data); err != nil {
+			t.Fatal(err)
+		}
 	}
 	tw.Close()
 	gw.Close()
@@ -51,6 +53,11 @@ func buildSignedTarGz(t *testing.T, content string) ([]byte, string, string, str
 		hex.EncodeToString(sum[:]),
 		base64.StdEncoding.EncodeToString(sig),
 		base64.StdEncoding.EncodeToString(pub)
+}
+
+func buildSignedTarGz(t *testing.T, content string) ([]byte, string, string, string) {
+	t.Helper()
+	return buildSignedTarGzFiles(t, map[string]string{"bin/facesentinel_app": content})
 }
 
 func TestVerifyAndExtractTarGz(t *testing.T) {
@@ -148,5 +155,113 @@ func TestApplyManifestAutoRollbackOnUnhealthy(t *testing.T) {
 	joined := strings.Join(reportedStatuses, ",")
 	if !strings.Contains(joined, "ROLLED_BACK") {
 		t.Fatalf("expected ROLLED_BACK report, got: %s", joined)
+	}
+}
+
+func TestApplyManifestModelAndCfgRolloutAndRollback(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink test requires posix symlink permissions")
+	}
+
+	baseDir := t.TempDir()
+	dataDir := filepath.Join(baseDir, "data")
+	_ = os.MkdirAll(dataDir, 0o755)
+	_ = os.WriteFile(filepath.Join(dataDir, "edge.env"), []byte("FACESENTINEL_HUB_URL=http://old:8080\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(dataDir, "device.json"), []byte(`{"device_id":"dev-1"}`), 0o644)
+
+	modelsDir := filepath.Join(baseDir, "models")
+	_ = os.MkdirAll(modelsDir, 0o755)
+	_ = os.WriteFile(filepath.Join(modelsDir, "yunet.onnx"), []byte("old-onnx"), 0o644)
+
+	modelArc, modelSha, modelSig, modelPub := buildSignedTarGzFiles(t, map[string]string{
+		"models/yunet.onnx": "new-onnx-v2",
+	})
+	cfgArc, cfgSha, cfgSig, cfgPub := buildSignedTarGzFiles(t, map[string]string{
+		"data/edge.env":    "FACESENTINEL_HUB_URL=http://new:8080\n",
+		"data/device.json": `{"device_id":"hacked"}`,
+	})
+
+	healthy := true
+	var reported []string
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/edge/ota/manifest/model-ok":
+			m := OtaManifest{
+				ReleaseID:    "model-ok",
+				TaskUUID:     "task-m1",
+				ArtifactType: "MODEL",
+				Version:      "2026.01",
+				DownloadURL:  "/files/model-ok",
+				SHA256:       modelSha,
+				Ed25519Sig:   modelSig,
+				Ed25519Pub:   modelPub,
+			}
+			m.HealthCheck.Endpoint = srv.URL + "/health"
+			m.HealthCheck.TimeoutSec = 2
+			m.HealthCheck.RequireEngine = true
+			_ = json.NewEncoder(w).Encode(m)
+		case "/files/model-ok":
+			_, _ = w.Write(modelArc)
+		case "/api/v1/edge/ota/manifest/cfg-bad":
+			m := OtaManifest{
+				ReleaseID:    "cfg-bad",
+				TaskUUID:     "task-c1",
+				ArtifactType: "CFG",
+				Version:      "0.3.1",
+				DownloadURL:  "/files/cfg-bad",
+				SHA256:       cfgSha,
+				Ed25519Sig:   cfgSig,
+				Ed25519Pub:   cfgPub,
+			}
+			m.HealthCheck.Endpoint = srv.URL + "/health"
+			m.HealthCheck.TimeoutSec = 1
+			m.HealthCheck.RequireEngine = true
+			_ = json.NewEncoder(w).Encode(m)
+		case "/files/cfg-bad":
+			_, _ = w.Write(cfgArc)
+		case "/health":
+			if healthy {
+				_, _ = w.Write([]byte(`{"status":"ok","db_ready":true,"detector_ready":true,"recognizer_ready":true}`))
+			} else {
+				w.WriteHeader(http.StatusServiceUnavailable)
+			}
+		case "/api/v1/edge/ota/report":
+			var body struct {
+				Status string `json:"status"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			reported = append(reported, body.Status)
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer srv.Close()
+
+	u := NewUpdater(baseDir, dataDir, "facesentinel-app")
+	u.restartService = func(string) error { return nil }
+	cfg := &DeviceConfig{DeviceID: "dev-1", DeviceToken: "tok-1", HubURL: srv.URL}
+
+	if err := u.ApplyManifest(context.Background(), cfg, "/api/v1/edge/ota/manifest/model-ok"); err != nil {
+		t.Fatalf("expected MODEL upgrade to succeed, got: %v", err)
+	}
+	modelContent, err := os.ReadFile(filepath.Join(baseDir, "models", "yunet.onnx"))
+	if err != nil || string(modelContent) != "new-onnx-v2" {
+		t.Fatalf("expected switched model content, got %q err=%v", string(modelContent), err)
+	}
+
+	healthy = false
+	if err := u.ApplyManifest(context.Background(), cfg, "/api/v1/edge/ota/manifest/cfg-bad"); err == nil {
+		t.Fatalf("expected unhealthy CFG upgrade to roll back")
+	}
+	envContent, _ := os.ReadFile(filepath.Join(dataDir, "edge.env"))
+	if string(envContent) != "FACESENTINEL_HUB_URL=http://old:8080\n" {
+		t.Fatalf("expected edge.env rollback, got %q", string(envContent))
+	}
+	devContent, _ := os.ReadFile(filepath.Join(dataDir, "device.json"))
+	if string(devContent) != `{"device_id":"dev-1"}` {
+		t.Fatalf("device.json should never be overwritten by CFG OTA, got %q", string(devContent))
+	}
+	if !strings.Contains(strings.Join(reported, ","), "HEALTHY") || !strings.Contains(strings.Join(reported, ","), "ROLLED_BACK") {
+		t.Fatalf("unexpected reports: %v", reported)
 	}
 }
