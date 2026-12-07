@@ -128,6 +128,16 @@ private slots:
         QCOMPARE(id2.mqttUser(), QStringLiteral("edge_u"));
         QCOMPARE(id2.mqttPass(), QStringLiteral("edge_p"));
         QCOMPARE(id2.credentials().deviceCode, QStringLiteral("DORM-E3-IN"));
+        QCOMPARE(id2.credentials().direction, QStringLiteral("IN"));
+
+        QVERIFY(id2.setDirection(QStringLiteral("OUT")));
+        QCOMPARE(id2.credentials().direction, QStringLiteral("OUT"));
+        QVERIFY(!id2.setDirection(QStringLiteral("INVALID")));
+        QCOMPARE(id2.credentials().direction, QStringLiteral("OUT"));
+
+        DeviceIdentity id3;
+        id3.initialize();
+        QCOMPARE(id3.credentials().direction, QStringLiteral("OUT"));
 
         QVERIFY(id2.clearCredentials());
         QVERIFY(!id2.isPaired());

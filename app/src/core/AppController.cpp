@@ -52,11 +52,21 @@ AppController::AppController(QObject *parent)
         m_sync.flushOutboxNow();
     });
 
-    connect(&m_sync, &EdgeSyncManager::stateChanged, this, &AppController::syncStateChanged);
+    connect(&m_sync, &EdgeSyncManager::stateChanged, this, [this]() {
+        emit syncStateChanged();
+        emit directionChanged();
+    });
     connect(&m_sync, &EdgeSyncManager::directoryUpdated, this, &AppController::refreshDashboard);
     connect(&m_sync, &EdgeSyncManager::outboxFlushed, this, &AppController::refreshDashboard);
     connect(&m_sync, &EdgeSyncManager::remoteOpenDoorRequested, &m_door, &DoorController::unlockDoor);
     connect(&m_sync, &EdgeSyncManager::remoteConfigUpdateRequested, this, [this](const QJsonObject &params) {
+        if (params.contains(QStringLiteral("direction"))) {
+            const QString dir = params.value(QStringLiteral("direction")).toString().trimmed().toUpper();
+            if (m_identity.setDirection(dir)) {
+                emit syncStateChanged();
+                emit directionChanged();
+            }
+        }
         if (params.contains(QStringLiteral("inference_fps_limit"))) {
             setInferenceFpsLimit(params.value(QStringLiteral("inference_fps_limit")).toInt(m_inferenceFpsLimit));
         }
@@ -358,6 +368,33 @@ QString AppController::deviceDirection() const
     return dir.isEmpty() ? QStringLiteral("IN") : dir;
 }
 
+QString AppController::activeDirection() const
+{
+    const QString devDir = deviceDirection();
+    if (devDir == QStringLiteral("IN") || devDir == QStringLiteral("OUT")) {
+        return devDir;
+    }
+    return m_activeDirection;
+}
+
+void AppController::setActiveDirection(const QString &direction)
+{
+    const QString norm = (direction.trimmed().toUpper() == QStringLiteral("OUT"))
+        ? QStringLiteral("OUT")
+        : QStringLiteral("IN");
+    if (m_activeDirection == norm) {
+        return;
+    }
+    m_activeDirection = norm;
+    savePersistedSettings();
+    emit directionChanged();
+}
+
+bool AppController::canSwitchDirection() const
+{
+    return deviceDirection() == QStringLiteral("BOTH");
+}
+
 QString AppController::pairingCode() const
 {
     return m_sync.pairingCode();
@@ -568,6 +605,35 @@ void AppController::simulateDoorOpen(bool open)
 void AppController::triggerExitButton()
 {
     m_door.triggerExitButton();
+    if (m_exitButtonCooldownTimer.isValid() && m_exitButtonCooldownTimer.elapsed() < 2000) {
+        return;
+    }
+    m_exitButtonCooldownTimer.restart();
+    const qint64 nowSec = m_sync.calibratedNowSec();
+    QVariantMap createdLog;
+    if (m_database.recordOutboxLog(
+            QString(),
+            QStringLiteral("室内按钮出门"),
+            QStringLiteral("OUT"),
+            QStringLiteral("PASS"),
+            QStringLiteral("EXIT_BUTTON"),
+            1.0,
+            0.0,
+            nowSec,
+            QString(),
+            &createdLog)) {
+        m_recentLogs = m_database.fetchRecentLogs(50);
+        emit dataChanged();
+
+        QJsonObject wsMsg;
+        wsMsg[QStringLiteral("type")] = QStringLiteral("new_log");
+        wsMsg[QStringLiteral("data")] = QJsonObject::fromVariantMap(createdLog);
+        m_webServer.broadcastJson(wsMsg);
+
+        if (m_sync.isHubOnline()) {
+            m_sync.flushOutboxNow();
+        }
+    }
 }
 
 void AppController::remoteTestUnlock()
@@ -723,6 +789,8 @@ void AppController::onCameraAnalysisReady(bool faceFound,
     const bool isReal = (smoothedStatus == QStringLiteral("REAL"));
     const bool hasMatched = isReal && !matchedPersonUuid.isEmpty();
     const qint64 nowSec = m_sync.calibratedNowSec();
+    const QString passDirection = activeDirection();
+    const QString dirLabel = (passDirection == QStringLiteral("OUT")) ? QStringLiteral("出门") : QStringLiteral("进门");
 
     QString eventType = QStringLiteral("STRANGER");
     bool allowOpen = false;
@@ -753,7 +821,7 @@ void AppController::onCameraAnalysisReady(bool faceFound,
         m_liveLivenessText = QStringLiteral("活体核验中...");
     } else if (isReal) {
         if (eventType == QStringLiteral("PASS")) {
-            m_liveLivenessText = QStringLiteral("%1 · 验证通过已开锁").arg(matchedName);
+            m_liveLivenessText = QStringLiteral("%1 · %2放行已开锁").arg(matchedName, dirLabel);
         } else if (eventType == QStringLiteral("EXPIRED")) {
             m_liveLivenessText = QStringLiteral("%1 · 授权已过期").arg(matchedName);
         } else if (eventType == QStringLiteral("OUT_OF_SCHEDULE")) {
@@ -820,7 +888,7 @@ void AppController::onCameraAnalysisReady(bool faceFound,
         m_lastLoggedKey = logKey;
 
         if (allowOpen) {
-            m_door.unlockDoor(3000, QStringLiteral("人脸放行: %1").arg(matchedName));
+            m_door.unlockDoor(3000, QStringLiteral("%1放行: %2").arg(dirLabel, matchedName));
         }
 
         const QString displayName = hasMatched
@@ -836,7 +904,7 @@ void AppController::onCameraAnalysisReady(bool faceFound,
         if (m_database.recordOutboxLog(
                 hasMatched ? matchedPersonUuid : QString(),
                 displayName,
-                deviceDirection(),
+                passDirection,
                 eventType,
                 smoothedStatus,
                 smoothedScore,
@@ -880,6 +948,10 @@ void AppController::loadPersistedSettings()
     if (const int dto = m_database.getStateValue(QStringLiteral("cfg_door_open_timeout_sec")).toInt(&ok); ok) {
         m_doorOpenTimeoutSec = std::clamp(dto, 3, 120);
     }
+    const QString savedDir = m_database.getStateValue(QStringLiteral("cfg_active_direction")).trimmed().toUpper();
+    if (savedDir == QStringLiteral("IN") || savedDir == QStringLiteral("OUT")) {
+        m_activeDirection = savedDir;
+    }
 
     m_camera.setInferenceFpsLimit(m_inferenceFpsLimit);
     m_camera.setMatchThreshold(m_matchThreshold);
@@ -895,6 +967,7 @@ void AppController::savePersistedSettings()
     m_database.setStateValue(QStringLiteral("cfg_match_threshold"), QString::number(m_matchThreshold, 'f', 3));
     m_database.setStateValue(QStringLiteral("cfg_cooldown_sec"), QString::number(m_cooldownSec));
     m_database.setStateValue(QStringLiteral("cfg_door_open_timeout_sec"), QString::number(m_doorOpenTimeoutSec));
+    m_database.setStateValue(QStringLiteral("cfg_active_direction"), m_activeDirection);
 }
 
 void AppController::resetLivenessTracker()

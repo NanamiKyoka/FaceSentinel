@@ -58,6 +58,8 @@ class AppController : public QObject
     Q_PROPERTY(QString instanceId READ instanceId CONSTANT)
     Q_PROPERTY(QString deviceCode READ deviceCode NOTIFY syncStateChanged)
     Q_PROPERTY(QString deviceDirection READ deviceDirection NOTIFY syncStateChanged)
+    Q_PROPERTY(QString activeDirection READ activeDirection WRITE setActiveDirection NOTIFY directionChanged)
+    Q_PROPERTY(bool canSwitchDirection READ canSwitchDirection NOTIFY syncStateChanged)
     Q_PROPERTY(QString pairingCode READ pairingCode NOTIFY syncStateChanged)
     Q_PROPERTY(QString syncStatusText READ syncStatusText NOTIFY syncStateChanged)
     Q_PROPERTY(qint64 lastSyncSeq READ lastSyncSeq NOTIFY syncStateChanged)
@@ -133,6 +135,9 @@ public:
     QString instanceId() const;
     QString deviceCode() const;
     QString deviceDirection() const;
+    QString activeDirection() const;
+    void setActiveDirection(const QString &direction);
+    bool canSwitchDirection() const;
     QString pairingCode() const;
     QString syncStatusText() const;
     qint64 lastSyncSeq() const;
@@ -187,6 +192,7 @@ signals:
     void cameraStateChanged();
     void settingsChanged();
     void syncStateChanged();
+    void directionChanged();
     void doorStateChanged();
     void frameAvailable(const QImage &frame);
     void analysisUpdated();
@@ -235,6 +241,7 @@ private:
 
     bool m_cameraActive = false;
     QString m_cameraStatusText;
+    QString m_activeDirection = QStringLiteral("IN");
     int m_inferenceFpsLimit = 8;
     double m_livenessThreshold = 0.52;
     double m_matchThreshold = 0.363;
@@ -257,6 +264,7 @@ private:
     QString m_inferenceMode = QStringLiteral("IDLE");
 
     QElapsedTimer m_logCooldownTimer;
+    QElapsedTimer m_exitButtonCooldownTimer;
     QElapsedTimer m_spoofCooldownTimer;
     QElapsedTimer m_spoofBurstAlertTimer;
     QElapsedTimer m_highTempAlertTimer;

@@ -35,11 +35,19 @@ type SyncChangeItem struct {
 	Embeddings []ProjectedEmbedding `json:"embeddings,omitempty"`
 }
 
+type EdgePolicy struct {
+	Direction         string  `json:"direction"`
+	LivenessThreshold float64 `json:"liveness_threshold"`
+	MatchThreshold    float64 `json:"match_threshold"`
+	CooldownSec       int     `json:"cooldown_sec"`
+}
+
 type SyncChangesResponse struct {
 	ServerLatestSeq    int64            `json:"server_latest_seq"`
 	NextSeq            int64            `json:"next_seq"`
 	HasMore            bool             `json:"has_more"`
 	FullResyncRequired bool             `json:"full_resync_required"`
+	Policy             *EdgePolicy      `json:"policy,omitempty"`
 	Changes            []SyncChangeItem `json:"changes"`
 }
 
@@ -50,6 +58,7 @@ type SnapshotItem struct {
 
 type SnapshotResponse struct {
 	SnapshotSeq int64          `json:"snapshot_seq"`
+	Policy      *EdgePolicy    `json:"policy,omitempty"`
 	Items       []SnapshotItem `json:"items"`
 }
 
@@ -175,10 +184,13 @@ func (s *SyncService) GetChanges(ctx context.Context, auth DeviceAuth, sinceSeq 
 		})
 	}
 
+	policy, _ := s.loadEdgePolicy(ctx, auth.DeviceID)
+
 	return &SyncChangesResponse{
 		ServerLatestSeq: serverLatest,
 		NextSeq:         nextSeq,
 		HasMore:         hasMore,
+		Policy:          policy,
 		Changes:         changes,
 	}, nil
 }
@@ -242,8 +254,11 @@ func (s *SyncService) GetSnapshot(ctx context.Context, auth DeviceAuth) (*Snapsh
 		})
 	}
 
+	policy, _ := s.loadEdgePolicy(ctx, auth.DeviceID)
+
 	return &SnapshotResponse{
 		SnapshotSeq: snapshotSeq,
+		Policy:      policy,
 		Items:       items,
 	}, nil
 }
@@ -318,4 +333,18 @@ func (s *SyncService) loadEmbeddings(ctx context.Context, personUUID uuid.UUID) 
 		out = append(out, pe)
 	}
 	return out, rows.Err()
+}
+
+func (s *SyncService) loadEdgePolicy(ctx context.Context, deviceID uuid.UUID) (*EdgePolicy, error) {
+	var p EdgePolicy
+	err := s.pool.QueryRow(ctx,
+		`SELECT direction, liveness_threshold, match_threshold, cooldown_sec
+		 FROM devices
+		 WHERE device_id = $1`,
+		deviceID,
+	).Scan(&p.Direction, &p.LivenessThreshold, &p.MatchThreshold, &p.CooldownSec)
+	if err != nil {
+		return nil, err
+	}
+	return &p, nil
 }

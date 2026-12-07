@@ -191,6 +191,19 @@ bool DeviceIdentity::saveCredentials(const Credentials &creds)
     return writeToDisk();
 }
 
+bool DeviceIdentity::setDirection(const QString &direction)
+{
+    const QString norm = direction.trimmed().toUpper();
+    if (norm != QStringLiteral("IN") && norm != QStringLiteral("OUT") && norm != QStringLiteral("BOTH")) {
+        return false;
+    }
+    if (m_creds.direction == norm) {
+        return true;
+    }
+    m_creds.direction = norm;
+    return writeToDisk();
+}
+
 bool DeviceIdentity::clearCredentials()
 {
     m_creds = Credentials{};

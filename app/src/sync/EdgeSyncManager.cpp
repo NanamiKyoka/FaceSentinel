@@ -555,6 +555,10 @@ void EdgeSyncManager::syncSnapshot()
         setHubOnline(true);
 
         const QJsonObject obj = QJsonDocument::fromJson(reply->readAll()).object();
+        const QJsonObject policy = obj.value(QStringLiteral("policy")).toObject();
+        if (!policy.isEmpty()) {
+            emit remoteConfigUpdateRequested(policy);
+        }
         const qint64 snapSeq = obj.value(QStringLiteral("snapshot_seq")).toInteger(0);
         const QJsonArray items = obj.value(QStringLiteral("items")).toArray();
 
@@ -593,6 +597,10 @@ void EdgeSyncManager::syncChanges()
         setHubOnline(true);
 
         const QJsonObject obj = QJsonDocument::fromJson(reply->readAll()).object();
+        const QJsonObject policy = obj.value(QStringLiteral("policy")).toObject();
+        if (!policy.isEmpty()) {
+            emit remoteConfigUpdateRequested(policy);
+        }
         if (obj.value(QStringLiteral("full_resync_required")).toBool(false)) {
             syncSnapshot();
             return;

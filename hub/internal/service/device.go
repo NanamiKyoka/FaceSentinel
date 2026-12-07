@@ -456,6 +456,7 @@ func (s *DeviceService) UpdateDeviceConfig(ctx context.Context, deviceID uuid.UU
 
 	if s.mqtt != nil && s.mqtt.IsConnected() && status != "DISABLED" {
 		_ = s.mqtt.PublishCommand(deviceID.String(), "UPDATE_CONFIG", map[string]any{
+			"direction":          updated.Direction,
 			"liveness_threshold": updated.LivenessThreshold,
 			"match_threshold":    updated.MatchThreshold,
 			"cooldown_sec":       updated.CooldownSec,

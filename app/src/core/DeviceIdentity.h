@@ -33,6 +33,7 @@ public:
     bool isPaired() const;
     Credentials credentials() const;
     bool saveCredentials(const Credentials &creds);
+    bool setDirection(const QString &direction);
     bool clearCredentials();
 
     quint16 suggestedHttpPort() const;

@@ -243,6 +243,8 @@ void WebServer::setupRoutes()
                 obj[QStringLiteral("hub_online")] = m_controllerObject->property("hubOnline").toBool();
                 obj[QStringLiteral("mqtt_connected")] = m_controllerObject->property("mqttConnected").toBool();
                 obj[QStringLiteral("device_code")] = m_controllerObject->property("deviceCode").toString();
+                obj[QStringLiteral("device_direction")] = m_controllerObject->property("deviceDirection").toString();
+                obj[QStringLiteral("active_direction")] = m_controllerObject->property("activeDirection").toString();
                 const double temp = m_monitor->cpuTempC();
                 obj[QStringLiteral("cpu_temp_c")] = temp >= 0.0 ? QJsonValue(temp) : QJsonValue(QJsonValue::Null);
                 body = jsonBytes(obj);
@@ -267,6 +269,8 @@ void WebServer::setupRoutes()
                 obj[QStringLiteral("spoof_blocked_count")] = m_database->spoofBlockedCount();
                 obj[QStringLiteral("outbox_pending")] = m_database->pendingOutboxCount();
                 obj[QStringLiteral("last_sync_seq")] = m_database->lastSyncSeq();
+                obj[QStringLiteral("device_direction")] = m_controllerObject->property("deviceDirection").toString();
+                obj[QStringLiteral("active_direction")] = m_controllerObject->property("activeDirection").toString();
                 obj[QStringLiteral("face_count")] = m_controllerObject->property("faceCount").toInt();
                 obj[QStringLiteral("inference_mode")] = m_controllerObject->property("inferenceMode").toString();
                 obj[QStringLiteral("live_liveness_status")] = m_controllerObject->property("liveLivenessStatus").toString();
@@ -388,6 +392,7 @@ void WebServer::setupRoutes()
                     QJsonObject obj;
                     obj[QStringLiteral("log_uuid")] = m.value(QStringLiteral("logUuid")).toString();
                     obj[QStringLiteral("person_name")] = m.value(QStringLiteral("personName")).toString();
+                    obj[QStringLiteral("direction")] = m.value(QStringLiteral("direction")).toString();
                     obj[QStringLiteral("event_type")] = m.value(QStringLiteral("eventType")).toString();
                     obj[QStringLiteral("liveness_status")] = m.value(QStringLiteral("livenessStatus")).toString();
                     obj[QStringLiteral("liveness_score")] = m.value(QStringLiteral("livenessScore")).toDouble();
