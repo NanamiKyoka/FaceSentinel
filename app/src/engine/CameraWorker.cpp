@@ -331,12 +331,14 @@ bool CameraWorker::openCamera(cv::VideoCapture &cap,
                               cv::Mat &staticFrameOut,
                               bool &isSimulatedOut,
                               bool &isVideoFileOut,
+                              bool &isHardwareIspManagedOut,
                               int &simFpsOut,
                               QString &sourceLabel)
 {
     staticFrameOut.release();
     isSimulatedOut = false;
     isVideoFileOut = false;
+    isHardwareIspManagedOut = false;
     bool fpsOk = false;
     const int envFps = qEnvironmentVariableIntValue("FACESENTINEL_CAMERA_FPS", &fpsOk);
     simFpsOut = fpsOk ? std::clamp(envFps, 1, 30) : 15;
@@ -378,19 +380,39 @@ bool CameraWorker::openCamera(cv::VideoCapture &cap,
     const QString customPipeline = qEnvironmentVariable("FACESENTINEL_CAMERA_PIPELINE");
     if (!customPipeline.isEmpty()) {
         if (cap.open(customPipeline.toStdString(), cv::CAP_GSTREAMER)) {
+            isHardwareIspManagedOut = customPipeline.contains(QStringLiteral("libcamerasrc"));
             sourceLabel = QStringLiteral("自定义 GStreamer 流水线");
             return true;
         }
     }
 
 #ifdef Q_OS_LINUX
+    const bool preferV4l2 = (qEnvironmentVariable("FACESENTINEL_PREFER_V4L2", QStringLiteral("0")) == QStringLiteral("1"));
+    if (!preferV4l2) {
+        const QStringList libcamPipes = {
+            QStringLiteral("libcamerasrc ! video/x-raw,format=NV12,width=1280,height=720 ! "
+                           "videoconvert ! video/x-raw,format=BGR ! appsink drop=1 sync=false"),
+            QStringLiteral("libcamerasrc ! video/x-raw,format=NV12 ! "
+                           "videoconvert ! video/x-raw,format=BGR ! appsink drop=1 sync=false"),
+        };
+        for (const QString &pipe : libcamPipes) {
+            if (cap.open(pipe.toStdString(), cv::CAP_GSTREAMER)) {
+                isHardwareIspManagedOut = true;
+                const int actualW = static_cast<int>(cap.get(cv::CAP_PROP_FRAME_WIDTH));
+                const int actualH = static_cast<int>(cap.get(cv::CAP_PROP_FRAME_HEIGHT));
+                sourceLabel = (actualW > 0 && actualH > 0)
+                    ? QStringLiteral("libcamera RKISP1 (%1x%2)").arg(actualW).arg(actualH)
+                    : QStringLiteral("libcamera RKISP1");
+                return true;
+            }
+        }
+    }
+
     const QString videoDev = qEnvironmentVariable("FACESENTINEL_VIDEO_DEV", QStringLiteral("/dev/video0"));
     const QStringList pipes = {
-        QStringLiteral("v4l2src device=%1 ! video/x-raw,format=YUY2,width=1280,height=960 ! "
+        QStringLiteral("v4l2src device=%1 ! video/x-raw,format=YUY2,width=1280,height=720 ! "
                        "videoconvert ! video/x-raw,format=BGR ! appsink drop=1 sync=false").arg(videoDev),
         QStringLiteral("v4l2src device=%1 ! video/x-raw,format=YUY2 ! "
-                       "videoconvert ! video/x-raw,format=BGR ! appsink drop=1 sync=false").arg(videoDev),
-        QStringLiteral("v4l2src device=%1 ! video/x-raw,format=YUY2,width=1280,height=720 ! "
                        "videoconvert ! video/x-raw,format=BGR ! appsink drop=1 sync=false").arg(videoDev),
         QStringLiteral("v4l2src device=%1 ! video/x-raw,format=YUY2,width=1920,height=1080 ! "
                        "videoconvert ! video/x-raw,format=BGR ! appsink drop=1 sync=false").arg(videoDev),
@@ -439,9 +461,10 @@ void CameraWorker::runLoop()
     cv::Mat staticFrame;
     bool isSimulated = false;
     bool isVideoFile = false;
+    bool isHardwareIspManaged = false;
     int simFps = 15;
     QString sourceLabel;
-    if (!openCamera(cap, staticFrame, isSimulated, isVideoFile, simFps, sourceLabel)) {
+    if (!openCamera(cap, staticFrame, isSimulated, isVideoFile, isHardwareIspManaged, simFps, sourceLabel)) {
         emit statusChanged(QStringLiteral("未检测到可用摄像头设备"));
         m_running.store(false);
         emit runningChanged(false);
@@ -449,14 +472,14 @@ void CameraWorker::runLoop()
     }
 
     emit statusChanged(QStringLiteral("已连接: %1").arg(sourceLabel));
-    if (!isSimulated) {
+    if (!isSimulated && !isHardwareIspManaged) {
         initAutoExposure();
     }
 
     QElapsedTimer inferTimer;
     inferTimer.start();
 
-    const bool enableIspEnhance = !isSimulated
+    const bool enableIspEnhance = !isSimulated && !isHardwareIspManaged
         && (qEnvironmentVariable("FACESENTINEL_ISP_ENHANCE", QStringLiteral("1")) != QStringLiteral("0"));
     const int simFrameDelayMs = std::max(15, 1000 / std::max(1, simFps));
 
@@ -486,7 +509,7 @@ void CameraWorker::runLoop()
             }
         }
 
-        if (!isSimulated) {
+        if (!isSimulated && !isHardwareIspManaged) {
             updateAutoExposure(frame);
         }
 

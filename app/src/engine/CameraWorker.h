@@ -65,6 +65,7 @@ private:
                     cv::Mat &staticFrameOut,
                     bool &isSimulatedOut,
                     bool &isVideoFileOut,
+                    bool &isHardwareIspManagedOut,
                     int &simFpsOut,
                     QString &sourceLabel);
     void updateIspLut(const cv::Mat &frameBgr);

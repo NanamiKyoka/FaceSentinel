@@ -5,7 +5,7 @@ After=systemd-modules-load.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/usr/bin/bash /opt/facesentinel/deploy/init_camera.sh 1280 960
+ExecStart=/usr/bin/bash /opt/facesentinel/deploy/init_camera.sh 1280 720
 
 [Install]
 WantedBy=multi-user.target
