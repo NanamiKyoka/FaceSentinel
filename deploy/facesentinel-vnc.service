@@ -5,7 +5,11 @@ Requires=facesentinel-xvfb.service
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/x11vnc -display :98 -no6 -listen 0.0.0.0 -allow 192.168.31. -rfbauth /etc/facesentinel-vnc.pass -forever -shared -rfbport 5901 -noxdamage -quiet -desktop FaceSentinel
+Environment=VNC_LISTEN=0.0.0.0
+Environment=VNC_PORT=5901
+Environment=VNC_EXTRA_ARGS=
+EnvironmentFile=-/opt/facesentinel/data/vnc.env
+ExecStart=/bin/sh -c 'exec /usr/bin/x11vnc -display :98 -no6 -listen "${VNC_LISTEN}" -rfbauth /etc/facesentinel-vnc.pass -forever -shared -rfbport "${VNC_PORT}" -noxdamage -quiet -desktop FaceSentinel ${VNC_EXTRA_ARGS}'
 SuccessExitStatus=1 2 SIGTERM
 Restart=always
 RestartSec=2

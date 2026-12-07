@@ -1,12 +1,11 @@
 [Unit]
 Description=FaceSentinel All-in-One Edge Recognition & Web Service
-After=network-online.target facesentinel-camera.service facesentinel-xvfb.service
-Wants=facesentinel-camera.service facesentinel-xvfb.service
+After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=simple
 WorkingDirectory=/opt/facesentinel
-CPUAffinity=0 1 2 3
 Environment=DISPLAY=:98
 Environment=QT_QPA_PLATFORM=xcb
 Environment=QT_QUICK_BACKEND=software

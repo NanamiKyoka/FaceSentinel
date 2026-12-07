@@ -7,47 +7,71 @@ fi
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 APP_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
-SERVICES=(
-    facesentinel-camera.service
-    facesentinel-xvfb.service
-    facesentinel-vnc.service
-    facesentinel-app.service
-    facesentinel-updater.service
-)
 
-chmod +x "${SCRIPT_DIR}/init_camera.sh"
+if [[ -f "${APP_ROOT}/data/edge.env" ]]; then
+    set -a
+    # shellcheck disable=SC1091
+    source "${APP_ROOT}/data/edge.env"
+    set +a
+fi
+
+PROFILE="${FACESENTINEL_PROFILE:-}"
+if [[ -z "${PROFILE}" ]]; then
+    if [[ -e /dev/media0 ]] && grep -qi "imx219" /sys/class/video4linux/v4l-subdev*/name 2>/dev/null; then
+        PROFILE="rk3399-imx219"
+    elif command -v Xvfb >/dev/null 2>&1; then
+        PROFILE="generic"
+    else
+        PROFILE="headless"
+    fi
+fi
+
+SERVICES=()
+if [[ "${PROFILE}" == "rk3399-imx219" ]]; then
+    SERVICES+=(facesentinel-camera.service)
+fi
+if [[ "${PROFILE}" != "headless" ]] && command -v Xvfb >/dev/null 2>&1; then
+    SERVICES+=(facesentinel-xvfb.service)
+    if command -v x11vnc >/dev/null 2>&1; then
+        SERVICES+=(facesentinel-vnc.service)
+    fi
+fi
+SERVICES+=(facesentinel-app.service facesentinel-updater.service)
+
+chmod +x "${SCRIPT_DIR}/init_camera.sh" 2>/dev/null || true
 
 NEED_RELOAD=0
 for svc in "${SERVICES[@]}"; do
     src="${SCRIPT_DIR}/${svc}"
     dst="/etc/systemd/system/${svc}"
-    if [[ -f "${src}" ]] && { [[ ! -f "${dst}" ]] || ! cmp -s "${src}" "${dst}"; }; then
-        cp "${src}" "${dst}"
-        NEED_RELOAD=1
+    if [[ -f "${src}" ]]; then
+        rendered="$(sed "s|/opt/facesentinel|${APP_ROOT}|g" "${src}")"
+        if [[ ! -f "${dst}" ]] || [[ "$(cat "${dst}")" != "${rendered}" ]]; then
+            printf '%s\n' "${rendered}" > "${dst}"
+            NEED_RELOAD=1
+        fi
     fi
 done
 
 if [[ "${NEED_RELOAD}" -eq 1 ]]; then
     systemctl daemon-reload
-    systemctl disable "${SERVICES[@]}" >/dev/null 2>&1 || true
 fi
 
-if [[ ! -f /etc/facesentinel-vnc.pass ]] && command -v x11vnc >/dev/null 2>&1; then
-    x11vnc -storepasswd 1234 /etc/facesentinel-vnc.pass >/dev/null
+if [[ "${PROFILE}" != "headless" ]] && [[ ! -f /etc/facesentinel-vnc.pass ]] && command -v x11vnc >/dev/null 2>&1; then
+    VNC_PASS="${FACESENTINEL_VNC_PASS:-1234}"
+    x11vnc -storepasswd "${VNC_PASS}" /etc/facesentinel-vnc.pass >/dev/null
     chmod 600 /etc/facesentinel-vnc.pass
 fi
 
 mkdir -p "${APP_ROOT}/data"
 
-echo "[FaceSentinel] 正在启动摄像头管线、虚拟显示与 VNC 服务..."
-systemctl start facesentinel-camera.service facesentinel-xvfb.service facesentinel-vnc.service
+echo "[FaceSentinel] 启动配置 Profile=${PROFILE}, APP_ROOT=${APP_ROOT}"
+systemctl start "${SERVICES[@]}"
 
-echo "[FaceSentinel] 正在启动核心识别、OTA 守护与 Web 服务..."
-systemctl start facesentinel-app.service facesentinel-updater.service
-
+HTTP_PORT="${FACESENTINEL_PORT:-8000}"
 if command -v curl >/dev/null 2>&1; then
     for _ in $(seq 1 30); do
-        if curl -fsS http://127.0.0.1:8000/api/health >/dev/null 2>&1; then
+        if curl -fsS "http://127.0.0.1:${HTTP_PORT}/api/health" >/dev/null 2>&1; then
             break
         fi
         sleep 0.5
@@ -63,6 +87,8 @@ for svc in "${SERVICES[@]}"; do
     printf "  %-30s %s\n" "${svc}" "$(systemctl is-active "${svc}" || true)"
 done
 echo
-echo "TigerVNC 预览 : ${HOST_IP}:5901 (密码: 1234)"
-echo "Web 管理后台  : http://${HOST_IP}:8000"
+if [[ "${PROFILE}" != "headless" ]] && systemctl is-active --quiet facesentinel-vnc.service 2>/dev/null; then
+    echo "VNC 预览      : ${HOST_IP}:5901"
+fi
+echo "Web 管理后台  : http://${HOST_IP}:${HTTP_PORT}"
 echo "停止全部服务  : ${SCRIPT_DIR}/stop_all.sh"
