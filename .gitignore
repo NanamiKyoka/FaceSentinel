@@ -35,6 +35,9 @@ web/dist/
 # Secrets & local overrides
 .env
 .env.local
+deploy/.env
+deploy/mosquitto.passwd
+deploy/caddy_data/
 
 # IDE & OS
 .vscode/

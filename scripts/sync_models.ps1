@@ -1,51 +1,61 @@
-﻿$ErrorActionPreference = "Stop"
+﻿param(
+    [string]$ModelsDir = ""
+)
+
+$ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
-$ModelsDir = Join-Path $ProjectRoot "models"
+if (-not $ModelsDir) {
+    $ModelsDir = if ($env:FACESENTINEL_MODELS_DIR) { $env:FACESENTINEL_MODELS_DIR } else { Join-Path $ProjectRoot "models" }
+}
+$ManifestPath = Join-Path $ProjectRoot "models\manifest.json"
 $RefOnnxDir = Join-Path (Split-Path -Parent $ProjectRoot) "reference\Silent-Face-Anti-Spoofing-onnx\onnx"
+$MirrorPrefix = if ($env:FACESENTINEL_GITHUB_MIRROR) { $env:FACESENTINEL_GITHUB_MIRROR.TrimEnd("/") + "/" } else { "" }
 
 if (-not (Test-Path $ModelsDir)) {
     New-Item -ItemType Directory -Path $ModelsDir | Out-Null
 }
 
-# 1. 从本地参考项目拷贝静默活体检测 ONNX 模型
-$MiniFasModels = @(
-    "2.7_80x80_MiniFASNetV2.onnx",
-    "4_0_0_80x80_MiniFASNetV1SE.onnx"
-)
+$manifest = Get-Content -Raw -Path $ManifestPath | ConvertFrom-Json
 
-foreach ($model in $MiniFasModels) {
-    $src = Join-Path $RefOnnxDir $model
-    $dst = Join-Path $ModelsDir $model
-    if (Test-Path $src) {
-        Copy-Item -Path $src -Destination $dst -Force
-        Write-Host "[OK] 已同步活体检测模型: $model"
-    } else {
-        Write-Warning "[MISS] 未在参考仓库找到: $src"
-    }
-}
+foreach ($entry in $manifest.models) {
+    $dst = Join-Path $ModelsDir $entry.filename
+    $expected = $entry.sha256.ToLowerInvariant()
 
-# 2. 检查/下载 OpenCV Zoo YuNet 与 SFace 模型
-$ZooModels = @{
-    "face_detection_yunet_2023mar.onnx" = "https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx"
-    "face_recognition_sface_2021dec.onnx" = "https://github.com/opencv/opencv_zoo/raw/main/models/face_recognition_sface/face_recognition_sface_2021dec.onnx"
-}
-
-foreach ($entry in $ZooModels.GetEnumerator()) {
-    $dst = Join-Path $ModelsDir $entry.Key
     if (Test-Path $dst) {
-        Write-Host "[OK] 已存在模型: $($entry.Key)"
-    } else {
-        Write-Host "[DOWNLOAD] 正在下载 $($entry.Key)..."
-        try {
-            Invoke-WebRequest -Uri $entry.Value -OutFile $dst -TimeoutSec 60
-            Write-Host "[OK] 下载完成: $($entry.Key)"
-        } catch {
-            if (Test-Path $dst) {
-                Remove-Item $dst -Force -ErrorAction SilentlyContinue
-            }
-            Write-Warning "[WARN] 自动下载 $($entry.Key) 失败，可稍后手动下载放入 models/ 目录: $_"
+        $actual = (Get-FileHash -Algorithm SHA256 -Path $dst).Hash.ToLowerInvariant()
+        if ($actual -eq $expected) {
+            Write-Host "[OK] $($entry.filename) (sha256 verified)"
+            continue
         }
+        Write-Warning "[WARN] $($entry.filename) checksum mismatch, re-fetching..."
+    }
+
+    $refSrc = Join-Path $RefOnnxDir $entry.filename
+    if (Test-Path $refSrc) {
+        $refHash = (Get-FileHash -Algorithm SHA256 -Path $refSrc).Hash.ToLowerInvariant()
+        if ($refHash -eq $expected) {
+            Copy-Item -Path $refSrc -Destination $dst -Force
+            Write-Host "[OK] $($entry.filename) (copied from local reference)"
+            continue
+        }
+    }
+
+    $url = if ($MirrorPrefix) { "$MirrorPrefix$($entry.url)" } else { $entry.url }
+    $tmp = "$dst.tmp"
+    Write-Host "[DOWNLOAD] $($entry.filename) <- $url"
+    try {
+        Invoke-WebRequest -Uri $url -OutFile $tmp -TimeoutSec 120
+        $dlHash = (Get-FileHash -Algorithm SHA256 -Path $tmp).Hash.ToLowerInvariant()
+        if ($dlHash -ne $expected) {
+            Remove-Item $tmp -Force -ErrorAction SilentlyContinue
+            throw "sha256 mismatch: expected $expected, got $dlHash"
+        }
+        Move-Item -Path $tmp -Destination $dst -Force
+        Write-Host "[OK] $($entry.filename)"
+    } catch {
+        if (Test-Path $tmp) { Remove-Item $tmp -Force -ErrorAction SilentlyContinue }
+        throw "Failed to sync $($entry.filename): $_"
     }
 }

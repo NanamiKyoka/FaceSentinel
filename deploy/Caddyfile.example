@@ -1,0 +1,3 @@
+{$HUB_DOMAIN:localhost} {
+	reverse_proxy hub:8080
+}
