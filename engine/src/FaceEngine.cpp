@@ -187,8 +187,9 @@ int FaceEngine::loadedEmbeddingCount() const
     return static_cast<int>(m_storedFaces.size());
 }
 
-bool FaceEngine::detectLargestFace(const cv::Mat &frameBgr, cv::Mat &faceRowOut, cv::Rect &boxOut, float &scoreOut)
+bool FaceEngine::detectAllFaces(const cv::Mat &frameBgr, std::vector<DetectedFace> &facesOut)
 {
+    facesOut.clear();
     if (!m_detectorReady || frameBgr.empty()) {
         return false;
     }
@@ -214,35 +215,47 @@ bool FaceEngine::detectLargestFace(const cv::Mat &frameBgr, cv::Mat &faceRowOut,
         return false;
     }
 
-    int bestRow = 0;
-    float bestArea = 0.0f;
+    facesOut.reserve(static_cast<size_t>(faces.rows));
+    const float invScale = (scale != 1.0f) ? (1.0f / scale) : 1.0f;
     for (int r = 0; r < faces.rows; ++r) {
-        const float w = faces.at<float>(r, 2);
-        const float h = faces.at<float>(r, 3);
-        const float area = w * h;
-        if (area > bestArea) {
-            bestArea = area;
-            bestRow = r;
+        cv::Mat row = faces.row(r).clone();
+        if (scale != 1.0f) {
+            for (int c = 0; c < 14; ++c) {
+                row.at<float>(0, c) *= invScale;
+            }
         }
+
+        const int x = std::clamp(static_cast<int>(std::lround(row.at<float>(0, 0))), 0, frameBgr.cols - 1);
+        const int y = std::clamp(static_cast<int>(std::lround(row.at<float>(0, 1))), 0, frameBgr.rows - 1);
+        const int w = std::clamp(static_cast<int>(std::lround(row.at<float>(0, 2))), 1, frameBgr.cols - x);
+        const int h = std::clamp(static_cast<int>(std::lround(row.at<float>(0, 3))), 1, frameBgr.rows - y);
+        if (w < 20 || h < 20) {
+            continue;
+        }
+
+        DetectedFace item;
+        item.box = cv::Rect(x, y, w, h);
+        item.faceRow = std::move(row);
+        item.score = item.faceRow.at<float>(0, 14);
+        facesOut.push_back(std::move(item));
     }
 
-    cv::Mat row = faces.row(bestRow).clone();
-    if (scale != 1.0f) {
-        const float invScale = 1.0f / scale;
-        for (int c = 0; c < 14; ++c) {
-            row.at<float>(0, c) *= invScale;
-        }
+    std::sort(facesOut.begin(), facesOut.end(), [](const DetectedFace &a, const DetectedFace &b) {
+        return a.box.area() > b.box.area();
+    });
+    return !facesOut.empty();
+}
+
+bool FaceEngine::detectLargestFace(const cv::Mat &frameBgr, cv::Mat &faceRowOut, cv::Rect &boxOut, float &scoreOut)
+{
+    std::vector<DetectedFace> faces;
+    if (!detectAllFaces(frameBgr, faces)) {
+        return false;
     }
-
-    const int x = std::clamp(static_cast<int>(std::lround(row.at<float>(0, 0))), 0, frameBgr.cols - 1);
-    const int y = std::clamp(static_cast<int>(std::lround(row.at<float>(0, 1))), 0, frameBgr.rows - 1);
-    const int w = std::clamp(static_cast<int>(std::lround(row.at<float>(0, 2))), 1, frameBgr.cols - x);
-    const int h = std::clamp(static_cast<int>(std::lround(row.at<float>(0, 3))), 1, frameBgr.rows - y);
-
-    faceRowOut = row;
-    boxOut = cv::Rect(x, y, w, h);
-    scoreOut = row.at<float>(0, 14);
-    return w >= 20 && h >= 20;
+    faceRowOut = faces[0].faceRow;
+    boxOut = faces[0].box;
+    scoreOut = faces[0].score;
+    return true;
 }
 
 FaceEngine::FaceQuality FaceEngine::evaluateFaceQuality(const cv::Mat &frameBgr,
@@ -446,33 +459,52 @@ bool FaceEngine::extractFeature(const cv::Mat &frameBgr, const cv::Mat &faceRow,
     return true;
 }
 
-FaceEngine::AnalysisResult FaceEngine::analyzeFrame(const cv::Mat &frameBgr,
-                                                    bool runRecognition,
-                                                    double matchThreshold,
-                                                    const cv::Mat &livenessFrameBgr)
+FaceEngine::AnalysisResult FaceEngine::analyzeDetected(const cv::Mat &frameBgr,
+                                                        const std::vector<DetectedFace> &detected,
+                                                        bool runRecognition,
+                                                        double matchThreshold,
+                                                        const cv::Mat &livenessFrameBgr,
+                                                        bool runLiveness)
 {
     QElapsedTimer timer;
     timer.start();
 
     AnalysisResult res;
-    if (!detectLargestFace(frameBgr, res.faceRow, res.box, res.detScore)) {
+    if (detected.empty()) {
         res.elapsedMs = static_cast<double>(timer.nsecsElapsed()) / 1e6;
         return res;
     }
 
     res.faceFound = true;
+    res.faceCount = static_cast<int>(detected.size());
+    res.allBoxes.reserve(detected.size());
+    for (const DetectedFace &df : detected) {
+        res.allBoxes.push_back(df.box);
+    }
+    res.box = detected[0].box;
+    res.faceRow = detected[0].faceRow;
+    res.detScore = detected[0].score;
+
+    if (res.faceCount > 1) {
+        res.qualityHint = QStringLiteral("检测到 %1 人同框，请单人通行").arg(res.faceCount);
+        res.elapsedMs = static_cast<double>(timer.nsecsElapsed()) / 1e6;
+        return res;
+    }
+
     res.quality = evaluateFaceQuality(frameBgr, res.faceRow, res.box, &res.qualityHint);
     if (res.quality != FaceQuality::Ok) {
         res.elapsedMs = static_cast<double>(timer.nsecsElapsed()) / 1e6;
         return res;
     }
 
-    const cv::Mat &livenessSource = (!livenessFrameBgr.empty() && livenessFrameBgr.size() == frameBgr.size())
-        ? livenessFrameBgr
-        : frameBgr;
-    res.liveness = checkLiveness(livenessSource, res.box);
+    if (runLiveness) {
+        const cv::Mat &livenessSource = (!livenessFrameBgr.empty() && livenessFrameBgr.size() == frameBgr.size())
+            ? livenessFrameBgr
+            : frameBgr;
+        res.liveness = checkLiveness(livenessSource, res.box);
+    }
 
-    if (runRecognition && (res.liveness.isReal() || !m_livenessReady)) {
+    if (runRecognition && (!runLiveness || res.liveness.isReal() || !m_livenessReady)) {
         if (extractFeature(frameBgr, res.faceRow, res.feature)) {
             std::vector<StoredFace> candidates;
             {
@@ -513,6 +545,27 @@ FaceEngine::AnalysisResult FaceEngine::analyzeFrame(const cv::Mat &frameBgr,
         }
     }
 
+    res.elapsedMs = static_cast<double>(timer.nsecsElapsed()) / 1e6;
+    return res;
+}
+
+FaceEngine::AnalysisResult FaceEngine::analyzeFrame(const cv::Mat &frameBgr,
+                                                    bool runRecognition,
+                                                    double matchThreshold,
+                                                    const cv::Mat &livenessFrameBgr,
+                                                    bool runLiveness)
+{
+    QElapsedTimer timer;
+    timer.start();
+
+    std::vector<DetectedFace> detected;
+    if (!detectAllFaces(frameBgr, detected)) {
+        AnalysisResult res;
+        res.elapsedMs = static_cast<double>(timer.nsecsElapsed()) / 1e6;
+        return res;
+    }
+
+    AnalysisResult res = analyzeDetected(frameBgr, detected, runRecognition, matchThreshold, livenessFrameBgr, runLiveness);
     res.elapsedMs = static_cast<double>(timer.nsecsElapsed()) / 1e6;
     return res;
 }

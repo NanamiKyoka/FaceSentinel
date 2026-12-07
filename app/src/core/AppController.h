@@ -72,6 +72,8 @@ class AppController : public QObject
     Q_PROPERTY(bool hardwareGpioMode READ hardwareGpioMode CONSTANT)
 
     Q_PROPERTY(bool faceDetected READ faceDetected NOTIFY analysisUpdated)
+    Q_PROPERTY(int faceCount READ faceCount NOTIFY analysisUpdated)
+    Q_PROPERTY(QVariantList faceBoxes READ faceBoxes NOTIFY analysisUpdated)
     Q_PROPERTY(double faceNormX READ faceNormX NOTIFY analysisUpdated)
     Q_PROPERTY(double faceNormY READ faceNormY NOTIFY analysisUpdated)
     Q_PROPERTY(double faceNormW READ faceNormW NOTIFY analysisUpdated)
@@ -146,6 +148,8 @@ public:
     bool hardwareGpioMode() const;
 
     bool faceDetected() const;
+    int faceCount() const;
+    QVariantList faceBoxes() const;
     double faceNormX() const;
     double faceNormY() const;
     double faceNormW() const;
@@ -187,12 +191,14 @@ signals:
 
 private slots:
     void onCameraAnalysisReady(bool faceFound,
+                               int faceCount,
                                bool qualityOk,
                                const QString &qualityHint,
                                double normX,
                                double normY,
                                double normW,
                                double normH,
+                               const QVariantList &normBoxes,
                                const QString &livenessStatus,
                                double paperScore,
                                double realScore,
@@ -233,6 +239,8 @@ private:
     int m_doorOpenTimeoutSec = 10;
 
     bool m_faceDetected = false;
+    int m_faceCount = 0;
+    QVariantList m_faceBoxes;
     double m_faceNormX = 0.0;
     double m_faceNormY = 0.0;
     double m_faceNormW = 0.0;

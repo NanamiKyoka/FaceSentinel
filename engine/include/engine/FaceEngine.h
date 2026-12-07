@@ -63,8 +63,16 @@ public:
         cv::Mat feature;
     };
 
+    struct DetectedFace {
+        cv::Rect box;
+        cv::Mat faceRow;
+        float score = 0.0f;
+    };
+
     struct AnalysisResult {
         bool faceFound = false;
+        int faceCount = 0;
+        std::vector<cv::Rect> allBoxes;
         cv::Rect box;
         float detScore = 0.0f;
         cv::Mat faceRow;
@@ -101,6 +109,7 @@ public:
     void setDatabaseEmbeddings(std::vector<StoredFace> faces);
     int loadedEmbeddingCount() const;
 
+    bool detectAllFaces(const cv::Mat &frameBgr, std::vector<DetectedFace> &facesOut);
     bool detectLargestFace(const cv::Mat &frameBgr, cv::Mat &faceRowOut, cv::Rect &boxOut, float &scoreOut);
     FaceQuality evaluateFaceQuality(const cv::Mat &frameBgr,
                                     const cv::Mat &faceRow,
@@ -108,10 +117,17 @@ public:
                                     QString *hintOut = nullptr) const;
     LivenessResult checkLiveness(const cv::Mat &frameBgr, const cv::Rect &faceBox);
     bool extractFeature(const cv::Mat &frameBgr, const cv::Mat &faceRow, cv::Mat &featureOut);
+    AnalysisResult analyzeDetected(const cv::Mat &frameBgr,
+                                   const std::vector<DetectedFace> &detected,
+                                   bool runRecognition = true,
+                                   double matchThreshold = 0.363,
+                                   const cv::Mat &livenessFrameBgr = cv::Mat(),
+                                   bool runLiveness = true);
     AnalysisResult analyzeFrame(const cv::Mat &frameBgr,
                                 bool runRecognition = true,
                                 double matchThreshold = 0.363,
-                                const cv::Mat &livenessFrameBgr = cv::Mat());
+                                const cv::Mat &livenessFrameBgr = cv::Mat(),
+                                bool runLiveness = true);
 
     static QByteArray featureToBytes(const cv::Mat &feature);
     static cv::Mat bytesToFeature(const QByteArray &blob);

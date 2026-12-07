@@ -83,6 +83,8 @@ AppController::AppController(QObject *parent)
         m_cameraActive = running;
         if (!running) {
             m_faceDetected = false;
+            m_faceCount = 0;
+            m_faceBoxes.clear();
             m_liveLivenessStatus = QStringLiteral("NONE");
             m_liveLivenessText = QStringLiteral("等待识别");
             m_liveLivenessScore = 0.0;
@@ -432,6 +434,16 @@ bool AppController::faceDetected() const
     return m_faceDetected;
 }
 
+int AppController::faceCount() const
+{
+    return m_faceCount;
+}
+
+QVariantList AppController::faceBoxes() const
+{
+    return m_faceBoxes;
+}
+
 double AppController::faceNormX() const
 {
     return m_faceNormX;
@@ -554,12 +566,14 @@ void AppController::remoteTestUnlock()
 }
 
 void AppController::onCameraAnalysisReady(bool faceFound,
+                                          int faceCount,
                                           bool qualityOk,
                                           const QString &qualityHint,
                                           double normX,
                                           double normY,
                                           double normW,
                                           double normH,
+                                          const QVariantList &normBoxes,
                                           const QString &livenessStatus,
                                           double paperScore,
                                           double realScore,
@@ -576,6 +590,8 @@ void AppController::onCameraAnalysisReady(bool faceFound,
 {
     Q_UNUSED(matchedPersonId);
     m_faceDetected = faceFound;
+    m_faceCount = faceFound ? faceCount : 0;
+    m_faceBoxes = faceFound ? normBoxes : QVariantList();
     m_faceNormX = normX;
     m_faceNormY = normY;
     m_faceNormW = normW;
@@ -588,6 +604,19 @@ void AppController::onCameraAnalysisReady(bool faceFound,
         }
         m_liveLivenessStatus = QStringLiteral("NONE");
         m_liveLivenessText = QStringLiteral("未检测到人脸");
+        m_liveLivenessScore = 0.0;
+        m_liveMatchedName.clear();
+        m_liveSimilarity = 0.0;
+        emit analysisUpdated();
+        return;
+    }
+
+    if (faceCount > 1) {
+        resetLivenessTracker();
+        m_liveLivenessStatus = QStringLiteral("MULTI_FACE");
+        m_liveLivenessText = qualityHint.isEmpty()
+            ? QStringLiteral("检测到 %1 人同框 · 请单人通行").arg(faceCount)
+            : qualityHint;
         m_liveLivenessScore = 0.0;
         m_liveMatchedName.clear();
         m_liveSimilarity = 0.0;

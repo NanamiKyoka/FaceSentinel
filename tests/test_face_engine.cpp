@@ -103,6 +103,33 @@ private slots:
         cv::Mat blank(320, 320, CV_8UC3, cv::Scalar(0, 0, 0));
         const auto res = engine.analyzeFrame(blank, true, 0.363);
         QVERIFY(!res.faceFound);
+        QCOMPARE(res.faceCount, 0);
+        QVERIFY(res.allBoxes.empty());
+    }
+
+    void testMultiFaceRejectionInAnalyzeDetected()
+    {
+        FaceEngine engine;
+        cv::Mat frame(480, 640, CV_8UC3, cv::Scalar(120, 120, 120));
+
+        FaceEngine::DetectedFace f1;
+        f1.box = cv::Rect(80, 80, 160, 200);
+        f1.faceRow = cv::Mat(1, 15, CV_32F, cv::Scalar(0));
+        f1.score = 0.92f;
+
+        FaceEngine::DetectedFace f2;
+        f2.box = cv::Rect(360, 120, 110, 140);
+        f2.faceRow = cv::Mat(1, 15, CV_32F, cv::Scalar(0));
+        f2.score = 0.85f;
+
+        const auto res = engine.analyzeDetected(frame, {f1, f2}, true, 0.363);
+        QVERIFY(res.faceFound);
+        QCOMPARE(res.faceCount, 2);
+        QCOMPARE(static_cast<int>(res.allBoxes.size()), 2);
+        QCOMPARE(res.box, f1.box);
+        QCOMPARE(res.matchedPersonId, 0);
+        QVERIFY(res.matchedPersonUuid.isEmpty());
+        QVERIFY(res.qualityHint.contains(QStringLiteral("2")));
     }
 };
 

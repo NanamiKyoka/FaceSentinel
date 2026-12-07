@@ -636,14 +636,26 @@ void CameraWorker::runLoop()
                 const double fw = static_cast<double>(activeFrame->cols);
                 const double fh = static_cast<double>(activeFrame->rows);
                 const bool qualityOk = (res.quality == FaceEngine::FaceQuality::Ok);
+                QVariantList normBoxes;
+                normBoxes.reserve(static_cast<qsizetype>(res.allBoxes.size()));
+                for (const cv::Rect &b : res.allBoxes) {
+                    QVariantMap boxMap;
+                    boxMap.insert(QStringLiteral("x"), b.x / fw);
+                    boxMap.insert(QStringLiteral("y"), b.y / fh);
+                    boxMap.insert(QStringLiteral("w"), b.width / fw);
+                    boxMap.insert(QStringLiteral("h"), b.height / fh);
+                    normBoxes.append(boxMap);
+                }
                 emit analysisReady(
                     true,
+                    res.faceCount,
                     qualityOk,
                     res.qualityHint,
                     res.box.x / fw,
                     res.box.y / fh,
                     res.box.width / fw,
                     res.box.height / fh,
+                    normBoxes,
                     res.liveness.statusCode(),
                     res.liveness.paperScore,
                     res.liveness.realScore,
@@ -660,12 +672,14 @@ void CameraWorker::runLoop()
             } else {
                 emit analysisReady(
                     false,
+                    0,
                     false,
                     QString(),
                     0.0,
                     0.0,
                     0.0,
                     0.0,
+                    QVariantList(),
                     QStringLiteral("NONE"),
                     0.0,
                     0.0,

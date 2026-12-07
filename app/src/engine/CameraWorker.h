@@ -4,6 +4,7 @@
 #include <QImage>
 #include <QObject>
 #include <QString>
+#include <QVariantList>
 
 #include <atomic>
 #include <mutex>
@@ -39,12 +40,14 @@ signals:
     void statusChanged(const QString &statusText);
     void frameReady(const QImage &frame);
     void analysisReady(bool faceFound,
+                       int faceCount,
                        bool qualityOk,
                        const QString &qualityHint,
                        double normX,
                        double normY,
                        double normW,
                        double normH,
+                       const QVariantList &normBoxes,
                        const QString &livenessStatus,
                        double paperScore,
                        double realScore,
