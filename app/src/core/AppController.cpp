@@ -90,6 +90,8 @@ AppController::AppController(QObject *parent)
             m_liveLivenessScore = 0.0;
             m_liveMatchedName.clear();
             m_liveSimilarity = 0.0;
+            m_latestInferenceMs = 0.0;
+            m_inferenceMode = QStringLiteral("IDLE");
             resetLivenessTracker();
             emit analysisUpdated();
         }
@@ -270,6 +272,7 @@ void AppController::setLivenessThreshold(double threshold)
     }
     m_livenessThreshold = clamped;
     m_engine.setLivenessThreshold(clamped);
+    m_camera.clearCooldownHold();
     savePersistedSettings();
     emit settingsChanged();
 }
@@ -287,6 +290,7 @@ void AppController::setMatchThreshold(double threshold)
     }
     m_matchThreshold = clamped;
     m_camera.setMatchThreshold(clamped);
+    m_camera.clearCooldownHold();
     savePersistedSettings();
     emit settingsChanged();
 }
@@ -494,6 +498,11 @@ double AppController::latestInferenceMs() const
     return m_latestInferenceMs;
 }
 
+QString AppController::inferenceMode() const
+{
+    return m_inferenceMode;
+}
+
 QVariantList AppController::personsList() const
 {
     return m_personsList;
@@ -527,6 +536,7 @@ void AppController::reloadModels()
 {
     m_engine.initialize(QString(), m_engine.threadLimit());
     syncEngineEmbeddings();
+    m_camera.clearCooldownHold();
     emit stateChanged();
 }
 
@@ -586,7 +596,8 @@ void AppController::onCameraAnalysisReady(bool faceFound,
                                           qint64 matchedValidTo,
                                           const QString &matchedScheduleJson,
                                           double similarity,
-                                          double elapsedMs)
+                                          double elapsedMs,
+                                          const QString &inferenceMode)
 {
     Q_UNUSED(matchedPersonId);
     m_faceDetected = faceFound;
@@ -597,13 +608,21 @@ void AppController::onCameraAnalysisReady(bool faceFound,
     m_faceNormW = normW;
     m_faceNormH = normH;
     m_latestInferenceMs = elapsedMs;
+    m_inferenceMode = inferenceMode;
+
+    if (livenessStatus == QStringLiteral("COOLDOWN_HOLD")) {
+        emit analysisUpdated();
+        return;
+    }
 
     if (!faceFound) {
         if (++m_noFaceFrames >= 3) {
             resetLivenessTracker();
         }
         m_liveLivenessStatus = QStringLiteral("NONE");
-        m_liveLivenessText = QStringLiteral("未检测到人脸");
+        m_liveLivenessText = (inferenceMode == QStringLiteral("STANDBY"))
+            ? QStringLiteral("待机休眠 · 等待人员靠近")
+            : QStringLiteral("未检测到人脸");
         m_liveLivenessScore = 0.0;
         m_liveMatchedName.clear();
         m_liveSimilarity = 0.0;
@@ -760,6 +779,9 @@ void AppController::onCameraAnalysisReady(bool faceFound,
         : QStringLiteral("spoof:%1").arg(smoothedStatus);
 
     const qint64 cooldownMs = static_cast<qint64>(std::clamp(m_cooldownSec, 1, 60)) * 1000;
+    if (hasMatched || isConfirmedSpoof) {
+        m_camera.armCooldownHold(cx, cy, normW, normH, cooldownMs);
+    }
     bool shouldLog = false;
     if (isConfirmedSpoof) {
         shouldLog = !m_spoofCooldownTimer.isValid() || m_spoofCooldownTimer.elapsed() >= cooldownMs;
@@ -912,6 +934,7 @@ void AppController::syncEngineEmbeddings()
         list.push_back(std::move(item));
     }
     m_engine.setDatabaseEmbeddings(std::move(list));
+    m_camera.clearCooldownHold();
 }
 
 bool AppController::isWithinSchedule(const QString &scheduleJson, qint64 nowSec) const

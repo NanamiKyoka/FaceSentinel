@@ -84,6 +84,7 @@ class AppController : public QObject
     Q_PROPERTY(QString liveMatchedName READ liveMatchedName NOTIFY analysisUpdated)
     Q_PROPERTY(double liveSimilarity READ liveSimilarity NOTIFY analysisUpdated)
     Q_PROPERTY(double latestInferenceMs READ latestInferenceMs NOTIFY analysisUpdated)
+    Q_PROPERTY(QString inferenceMode READ inferenceMode NOTIFY analysisUpdated)
 
     Q_PROPERTY(QVariantList personsList READ personsList NOTIFY dataChanged)
     Q_PROPERTY(QVariantList recentLogs READ recentLogs NOTIFY dataChanged)
@@ -160,6 +161,7 @@ public:
     QString liveMatchedName() const;
     double liveSimilarity() const;
     double latestInferenceMs() const;
+    QString inferenceMode() const;
 
     QVariantList personsList() const;
     QVariantList recentLogs() const;
@@ -211,7 +213,8 @@ private slots:
                                qint64 matchedValidTo,
                                const QString &matchedScheduleJson,
                                double similarity,
-                               double elapsedMs);
+                               double elapsedMs,
+                               const QString &inferenceMode);
 
 private:
     void loadPersistedSettings();
@@ -251,6 +254,7 @@ private:
     QString m_liveMatchedName;
     double m_liveSimilarity = 0.0;
     double m_latestInferenceMs = 0.0;
+    QString m_inferenceMode = QStringLiteral("IDLE");
 
     QElapsedTimer m_logCooldownTimer;
     QElapsedTimer m_spoofCooldownTimer;

@@ -2,6 +2,11 @@ add_executable(test_face_engine
     test_face_engine.cpp
 )
 
+target_include_directories(test_face_engine
+    PRIVATE
+        ${CMAKE_SOURCE_DIR}/app/src
+)
+
 target_link_libraries(test_face_engine
     PRIVATE
         facesentinel_engine

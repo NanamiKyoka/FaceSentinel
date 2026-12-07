@@ -1,6 +1,7 @@
 #include <QtTest/QtTest>
 
 #include "engine/FaceEngine.h"
+#include "engine/InferenceGate.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -130,6 +131,64 @@ private slots:
         QCOMPARE(res.matchedPersonId, 0);
         QVERIFY(res.matchedPersonUuid.isEmpty());
         QVERIFY(res.qualityHint.contains(QStringLiteral("2")));
+    }
+
+    void testInferenceGateStandbyAndCooldown()
+    {
+        InferenceGate gate;
+        cv::Mat staticScene(480, 640, CV_8UC3, cv::Scalar(90, 90, 90));
+        qint64 t = 1000;
+
+        QCOMPARE(gate.mode(), InferenceGate::Mode::Active);
+        QCOMPARE(gate.evaluateTick(staticScene, t), InferenceGate::TickAction::FullAnalyze);
+
+        for (int i = 0; i < InferenceGate::kStandbyNoFaceStreak; ++i) {
+            gate.onFullAnalysisDone(staticScene, false, t + i * 100);
+        }
+        QCOMPARE(gate.mode(), InferenceGate::Mode::Standby);
+
+        t += 400;
+        QCOMPARE(gate.evaluateTick(staticScene, t), InferenceGate::TickAction::SkipStandby);
+        QCOMPARE(gate.evaluateTick(staticScene, t + 1600), InferenceGate::TickAction::FullAnalyze);
+
+        gate.onFullAnalysisDone(staticScene, false, t + 1600);
+        QCOMPARE(gate.mode(), InferenceGate::Mode::Standby);
+
+        cv::Mat motionScene = staticScene.clone();
+        cv::rectangle(motionScene, cv::Rect(180, 100, 240, 260), cv::Scalar(240, 240, 240), cv::FILLED);
+        QCOMPARE(gate.evaluateTick(motionScene, t + 1700), InferenceGate::TickAction::FullAnalyze);
+        QCOMPARE(gate.mode(), InferenceGate::Mode::Active);
+
+        gate.armCooldownHold(0.5, 0.5, 0.25, 0.35, 4000, 5000);
+        QCOMPARE(gate.mode(), InferenceGate::Mode::CooldownHold);
+        QCOMPARE(gate.evaluateTick(motionScene, 5500), InferenceGate::TickAction::DetectOnly);
+
+        FaceEngine::DetectedFace sameFace;
+        sameFace.box = cv::Rect(245, 160, 150, 160);
+        QCOMPARE(gate.evaluateDetectOnlyResult({sameFace}, 640, 480),
+                 InferenceGate::HoldEvaluation::ContinueHold);
+
+        FaceEngine::DetectedFace secondFace;
+        secondFace.box = cv::Rect(40, 120, 100, 120);
+        QCOMPARE(gate.evaluateDetectOnlyResult({sameFace, secondFace}, 640, 480),
+                 InferenceGate::HoldEvaluation::DisarmMultiFace);
+        QCOMPARE(gate.mode(), InferenceGate::Mode::Active);
+
+        gate.armCooldownHold(0.5, 0.5, 0.25, 0.35, 4000, 6000);
+        FaceEngine::DetectedFace shiftedFace;
+        shiftedFace.box = cv::Rect(20, 20, 120, 140);
+        QCOMPARE(gate.evaluateDetectOnlyResult({shiftedFace}, 640, 480),
+                 InferenceGate::HoldEvaluation::DisarmMoved);
+
+        gate.armCooldownHold(0.5, 0.5, 0.25, 0.35, 4000, 7000);
+        QCOMPARE(gate.evaluateDetectOnlyResult({}, 640, 480),
+                 InferenceGate::HoldEvaluation::ContinueHold);
+        QCOMPARE(gate.evaluateDetectOnlyResult({}, 640, 480),
+                 InferenceGate::HoldEvaluation::DisarmNoFace);
+
+        gate.armCooldownHold(0.5, 0.5, 0.25, 0.35, 4000, 8000);
+        QCOMPARE(gate.evaluateTick(motionScene, 12500), InferenceGate::TickAction::FullAnalyze);
+        QCOMPARE(gate.mode(), InferenceGate::Mode::Active);
     }
 };
 

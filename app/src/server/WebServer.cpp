@@ -268,6 +268,7 @@ void WebServer::setupRoutes()
                 obj[QStringLiteral("outbox_pending")] = m_database->pendingOutboxCount();
                 obj[QStringLiteral("last_sync_seq")] = m_database->lastSyncSeq();
                 obj[QStringLiteral("face_count")] = m_controllerObject->property("faceCount").toInt();
+                obj[QStringLiteral("inference_mode")] = m_controllerObject->property("inferenceMode").toString();
                 obj[QStringLiteral("live_liveness_status")] = m_controllerObject->property("liveLivenessStatus").toString();
                 obj[QStringLiteral("live_liveness_text")] = m_controllerObject->property("liveLivenessText").toString();
                 obj[QStringLiteral("live_liveness_score")] = m_controllerObject->property("liveLivenessScore").toDouble();

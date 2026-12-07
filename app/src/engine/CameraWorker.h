@@ -1,5 +1,7 @@
 #pragma once
 
+#include "engine/InferenceGate.h"
+
 #include <QByteArray>
 #include <QImage>
 #include <QObject>
@@ -31,6 +33,8 @@ public:
     int inferenceFpsLimit() const;
     void setMatchThreshold(double threshold);
     double matchThreshold() const;
+    void armCooldownHold(double cx, double cy, double w, double h, qint64 durationMs);
+    void clearCooldownHold();
 
     bool latestFrameCopy(cv::Mat &outBgr, cv::Mat *outRawBgr = nullptr) const;
     bool encodeLatestJpeg(QByteArray &outJpeg, int quality = 80) const;
@@ -60,7 +64,8 @@ signals:
                        qint64 matchedValidTo,
                        const QString &matchedScheduleJson,
                        double similarity,
-                       double elapsedMs);
+                       double elapsedMs,
+                       const QString &inferenceMode);
 
 private:
     void runLoop();
@@ -77,6 +82,7 @@ private:
     void closeAutoExposure();
 
     FaceEngine *m_engine = nullptr;
+    InferenceGate m_gate;
     std::atomic<bool> m_running{false};
     std::atomic<int> m_inferenceFpsLimit{8};
     std::atomic<double> m_matchThreshold{0.363};
