@@ -17,13 +17,13 @@
         "rhs": "Windows"
       },
       "cacheVariables": {
-        "CMAKE_PREFIX_PATH": "E:/ProgramFiles/Qt/6.11.0/msvc2022_64;E:/ProgramFiles/vcpkg/installed/x64-windows",
+        "CMAKE_PREFIX_PATH": "$env{CMAKE_PREFIX_PATH}",
         "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
       }
     },
     {
       "name": "windows-msvc-debug",
-      "displayName": "Windows MSVC2022 x64 (Debug)",
+      "displayName": "Windows MSVC x64 (Debug)",
       "inherits": "windows-msvc-base",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug"
@@ -31,15 +31,15 @@
     },
     {
       "name": "windows-msvc-release",
-      "displayName": "Windows MSVC2022 x64 (Release)",
+      "displayName": "Windows MSVC x64 (Release)",
       "inherits": "windows-msvc-base",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release"
       }
     },
     {
-      "name": "tinkerboard-arm64-release",
-      "displayName": "Tinker Board 2S ARM64 (Release)",
+      "name": "linux-release",
+      "displayName": "Linux Generic (Release)",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/${presetName}",
       "condition": {
@@ -49,8 +49,23 @@
       },
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_PREFIX_PATH": "$env{CMAKE_PREFIX_PATH}",
         "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
       }
+    },
+    {
+      "name": "linux-extractor-release",
+      "displayName": "Linux Extractor Only (Release)",
+      "inherits": "linux-release",
+      "cacheVariables": {
+        "BUILD_EDGE_APP": "OFF",
+        "BUILD_TESTS": "OFF"
+      }
+    },
+    {
+      "name": "tinkerboard-arm64-release",
+      "displayName": "Tinker Board 2S ARM64 (Release)",
+      "inherits": "linux-release"
     }
   ],
   "buildPresets": [
@@ -61,6 +76,14 @@
     {
       "name": "windows-msvc-release",
       "configurePreset": "windows-msvc-release"
+    },
+    {
+      "name": "linux-release",
+      "configurePreset": "linux-release"
+    },
+    {
+      "name": "linux-extractor-release",
+      "configurePreset": "linux-extractor-release"
     },
     {
       "name": "tinkerboard-arm64-release",

@@ -1,15 +1,18 @@
 ﻿$ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
-& "$PSScriptRoot\start_debian_infra.ps1"
+. (Join-Path $PSScriptRoot "common.ps1")
+$null = Initialize-FaceSentinelToolchainEnv
+if (-not $env:HUB_PG_DSN) {
+    & "$PSScriptRoot\start_debian_infra.ps1"
+}
 
 $extractorExe = Join-Path $root "build\windows-msvc-release\facesentinel_extractor.exe"
-$hubExe = Join-Path $root "hub\facesentinel-hub.exe"
+$hubExe = Join-Path $root "build\facesentinel-hub-e2e.exe"
 
 Push-Location (Join-Path $root "hub")
 go build -o $hubExe ./cmd/hub
 Pop-Location
 
-$env:PATH = "E:\ProgramFiles\Qt\6.11.0\msvc2022_64\bin;E:\ProgramFiles\vcpkg\installed\x64-windows\bin;" + $env:PATH
 $env:FACESENTINEL_MODELS_DIR = Join-Path $root "models"
 $env:HUB_HTTP_ADDR = "127.0.0.1:28082"
 

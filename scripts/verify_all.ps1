@@ -4,6 +4,14 @@ param(
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot "common.ps1")
+$tc = Initialize-FaceSentinelToolchainEnv
+if (-not $tc.CMakeExe) { throw "cmake.exe not found. Set CMAKE_EXE or add cmake to PATH." }
+if (-not $tc.QtPrefix) { throw "Qt6 SDK not found. Set QT_DIR or QTDIR." }
+if (-not $tc.VsVars64) { throw "vcvars64.bat not found. Set VS_VCVARS or install Visual Studio C++ Build Tools." }
+$cmakeDir = Split-Path -Parent $tc.CMakeExe
+$ctestExe = Join-Path $cmakeDir "ctest.exe"
+$qmllintExe = Join-Path $tc.QtPrefix "bin\qmllint.exe"
 
 Write-Host "[1/5] Running Go unit tests (hub & updater)..."
 Push-Location (Join-Path $root "hub")
@@ -25,16 +33,15 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Write-Host "[3/5] Building Windows C++/Qt targets & running CTest..."
 $buildDir = Join-Path $root "build\windows-msvc-release"
 if (-not (Test-Path $buildDir)) {
-    & "E:\ProgramFiles\Qt\Tools\CMake_64\bin\cmake.exe" --preset windows-msvc-release
+    & $tc.CMakeExe --preset windows-msvc-release
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
-$vcvars = "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
-cmd /c "call ""$vcvars"" && set PATH=E:\ProgramFiles\Qt\Tools\Ninja;E:\ProgramFiles\Qt\6.11.0\msvc2022_64\bin;E:\ProgramFiles\vcpkg\installed\x64-windows\bin;%PATH% && E:\ProgramFiles\Qt\Tools\CMake_64\bin\cmake.exe --build ""$buildDir"" -j 8 && E:\ProgramFiles\Qt\Tools\CMake_64\bin\ctest.exe --test-dir ""$buildDir"" --output-on-failure"
+cmd /c "call ""$($tc.VsVars64)"" && ""$($tc.CMakeExe)"" --build ""$buildDir"" -j 8 && ""$ctestExe"" --test-dir ""$buildDir"" --output-on-failure"
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "[4/5] Running qmllint..."
-& "E:\ProgramFiles\Qt\6.11.0\msvc2022_64\bin\qmllint.exe" -I (Join-Path $buildDir "app") (Get-ChildItem -Path (Join-Path $root "app\qml") -Recurse -Filter "*.qml" | Select-Object -ExpandProperty FullName)
+& $qmllintExe -I (Join-Path $buildDir "app") (Get-ChildItem -Path (Join-Path $root "app\qml") -Recurse -Filter "*.qml" | Select-Object -ExpandProperty FullName)
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 if (-not $SkipE2E) {

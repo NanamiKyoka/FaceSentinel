@@ -8,13 +8,20 @@ param(
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
-$appExe = Join-Path $root "build\windows-msvc-release\facesentinel_app.exe"
-if (-not (Test-Path $appExe)) {
-    throw "facesentinel_app.exe not found at $appExe"
+. (Join-Path $PSScriptRoot "common.ps1")
+$null = Initialize-FaceSentinelToolchainEnv
+
+$appExe = Resolve-FirstExistingPath @(
+    (Join-Path $root "build\windows-msvc-release\facesentinel_app.exe"),
+    (Join-Path $root "facesentinel_app.exe")
+)
+if (-not $appExe) {
+    throw "facesentinel_app.exe not found under build\windows-msvc-release"
 }
 
-$env:PATH = "E:\ProgramFiles\Qt\6.11.0\msvc2022_64\bin;E:\ProgramFiles\vcpkg\installed\x64-windows\bin;" + $env:PATH
-$env:FACESENTINEL_MODELS_DIR = Join-Path $root "models"
+if (-not $env:FACESENTINEL_MODELS_DIR) {
+    $env:FACESENTINEL_MODELS_DIR = Join-Path $root "models"
+}
 $env:FACESENTINEL_HUB_URL = $HubUrl
 $env:FACESENTINEL_MQTT_BROKER = $MqttBroker
 if ($CameraSource) {
