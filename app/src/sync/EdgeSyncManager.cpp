@@ -222,6 +222,24 @@ void EdgeSyncManager::flushOutboxNow()
     flushAlerts();
 }
 
+void EdgeSyncManager::reconnectWithUpdatedConfig()
+{
+    if (!m_started) {
+        return;
+    }
+    if (m_identity->isPaired()) {
+        connectMqtt();
+        syncNow();
+        flushOutboxNow();
+    } else {
+        m_pairPollTimer.stop();
+        m_pairingCode.clear();
+        m_pollToken.clear();
+        setSyncStatusText(QStringLiteral("中心配置已更新 · 正在重新申请配对"));
+        requestPairing();
+    }
+}
+
 void EdgeSyncManager::onPairPollTick()
 {
     if (!m_started || m_identity->isPaired() || m_pollToken.isEmpty()) {
@@ -356,8 +374,12 @@ void EdgeSyncManager::connectMqtt()
     connOpts.maxRetryInterval = 30;
     connOpts.will = &willOpts;
 
-    m_mqttUserUtf8 = qEnvironmentVariable("FACESENTINEL_MQTT_USER").trimmed().toUtf8();
-    m_mqttPassUtf8 = qEnvironmentVariable("FACESENTINEL_MQTT_PASS").toUtf8();
+    m_mqttUserUtf8 = m_identity->mqttUser().toUtf8();
+    m_mqttPassUtf8 = m_identity->mqttPass().toUtf8();
+    if (m_mqttUserUtf8.isEmpty()) {
+        m_mqttUserUtf8 = qEnvironmentVariable("FACESENTINEL_MQTT_USER").trimmed().toUtf8();
+        m_mqttPassUtf8 = qEnvironmentVariable("FACESENTINEL_MQTT_PASS").toUtf8();
+    }
     if (!m_mqttUserUtf8.isEmpty()) {
         connOpts.username = m_mqttUserUtf8.constData();
         connOpts.password = m_mqttPassUtf8.constData();

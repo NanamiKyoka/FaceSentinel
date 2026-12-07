@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -70,6 +71,27 @@ type Updater struct {
 	mu             sync.Mutex
 }
 
+func isCompatibleArch(manifestArch string) bool {
+	norm := strings.ToLower(strings.TrimSpace(manifestArch))
+	if norm == "" || norm == "any" || norm == "all" || norm == "noarch" {
+		return true
+	}
+	norm = strings.ReplaceAll(norm, "aarch64", "arm64")
+	norm = strings.ReplaceAll(norm, "x86_64", "amd64")
+	norm = strings.ReplaceAll(norm, "x64", "amd64")
+	hostArch := runtime.GOARCH
+	hostOSArch := runtime.GOOS + "-" + runtime.GOARCH
+	return norm == hostArch || norm == hostOSArch
+}
+
+func defaultHealthEndpoint() string {
+	if explicit := strings.TrimSpace(os.Getenv("FACESENTINEL_HEALTH_URL")); explicit != "" {
+		return explicit
+	}
+	port := envOr("FACESENTINEL_PORT", "8000")
+	return fmt.Sprintf("http://127.0.0.1:%s/api/health", port)
+}
+
 func NewUpdater(baseDir, dataDir, serviceName string) *Updater {
 	return &Updater{
 		baseDir:     baseDir,
@@ -77,6 +99,12 @@ func NewUpdater(baseDir, dataDir, serviceName string) *Updater {
 		serviceName: serviceName,
 		httpClient:  &http.Client{Timeout: 60 * time.Second},
 		restartService: func(name string) error {
+			if customCmd := strings.TrimSpace(os.Getenv("FACESENTINEL_RESTART_CMD")); customCmd != "" {
+				if runtime.GOOS == "windows" {
+					return exec.Command("cmd", "/C", customCmd).Run()
+				}
+				return exec.Command("/bin/sh", "-c", customCmd).Run()
+			}
 			return exec.Command("systemctl", "restart", name).Run()
 		},
 	}
@@ -410,6 +438,11 @@ func (u *Updater) ApplyManifest(ctx context.Context, cfg *DeviceConfig, manifest
 	if artifactType == "" {
 		artifactType = "APP"
 	}
+	if artifactType == "APP" && !isCompatibleArch(m.Arch) {
+		err := fmt.Errorf("incompatible artifact arch %q for %s-%s", m.Arch, runtime.GOOS, runtime.GOARCH)
+		u.reportStatus(cfg, m.TaskUUID, m.ReleaseID, "FAILED", m.Version, err.Error())
+		return err
+	}
 
 	u.reportStatus(cfg, m.TaskUUID, m.ReleaseID, "DOWNLOADING", m.Version, "")
 	archiveBytes, err := u.edgeGet(cfg, m.DownloadURL)
@@ -501,7 +534,7 @@ func (u *Updater) ApplyManifest(ctx context.Context, cfg *DeviceConfig, manifest
 
 	healthEndpoint := m.HealthCheck.Endpoint
 	if healthEndpoint == "" {
-		healthEndpoint = "http://127.0.0.1:8000/api/health"
+		healthEndpoint = defaultHealthEndpoint()
 	}
 	if err := WaitForHealth(ctx, u.httpClient, healthEndpoint, m.HealthCheck.TimeoutSec, m.HealthCheck.RequireEngine); err != nil {
 		if rollbackFn != nil {

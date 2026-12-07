@@ -26,6 +26,9 @@ public:
     void setHubUrl(const QString &url);
     QString mqttBroker() const;
     void setMqttBroker(const QString &broker);
+    QString mqttUser() const;
+    QString mqttPass() const;
+    void setMqttAuth(const QString &user, const QString &pass);
 
     bool isPaired() const;
     Credentials credentials() const;
@@ -47,5 +50,7 @@ private:
     QString m_hwUid;
     QString m_hubUrl;
     QString m_mqttBroker;
+    QString m_mqttUser;
+    QString m_mqttPass;
     Credentials m_creds;
 };

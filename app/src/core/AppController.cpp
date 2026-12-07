@@ -378,6 +378,7 @@ void AppController::setHubUrl(const QString &url)
         return;
     }
     m_identity.setHubUrl(url);
+    m_sync.reconnectWithUpdatedConfig();
     emit syncStateChanged();
 }
 
@@ -392,6 +393,7 @@ void AppController::setMqttBroker(const QString &broker)
         return;
     }
     m_identity.setMqttBroker(broker);
+    m_sync.reconnectWithUpdatedConfig();
     emit syncStateChanged();
 }
 

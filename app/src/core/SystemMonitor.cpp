@@ -1,5 +1,6 @@
 #include "SystemMonitor.h"
 
+#include <QDir>
 #include <QFile>
 #include <QSysInfo>
 #include <QTextStream>
@@ -59,18 +60,44 @@ void SystemMonitor::refresh()
 double SystemMonitor::readLinuxThermalZone() const
 {
 #ifdef Q_OS_LINUX
-    QFile file(QStringLiteral("/sys/class/thermal/thermal_zone0/temp"));
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        return -1.0;
-    }
+    auto readTempFile = [](const QString &path, double &outC) -> bool {
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            return false;
+        }
+        bool ok = false;
+        const QString raw = QTextStream(&file).readLine().trimmed();
+        const double milliCelsius = raw.toDouble(&ok);
+        if (!ok || milliCelsius <= 0.0) {
+            return false;
+        }
+        outC = milliCelsius / 1000.0;
+        return true;
+    };
 
-    bool ok = false;
-    const QString raw = QTextStream(&file).readLine().trimmed();
-    const double milliCelsius = raw.toDouble(&ok);
-    if (!ok) {
-        return -1.0;
+    const QDir thermalDir(QStringLiteral("/sys/class/thermal"));
+    const QStringList zones = thermalDir.entryList({QStringLiteral("thermal_zone*")}, QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+    double fallbackTemp = -1.0;
+
+    for (const QString &zone : zones) {
+        double tempC = -1.0;
+        if (!readTempFile(thermalDir.filePath(zone + QStringLiteral("/temp")), tempC)) {
+            continue;
+        }
+        if (fallbackTemp < 0.0) {
+            fallbackTemp = tempC;
+        }
+        QFile typeFile(thermalDir.filePath(zone + QStringLiteral("/type")));
+        if (typeFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            const QString zoneType = QTextStream(&typeFile).readLine().trimmed().toLower();
+            if (zoneType.contains(QStringLiteral("cpu"))
+                || zoneType.contains(QStringLiteral("soc"))
+                || zoneType.contains(QStringLiteral("pkg"))) {
+                return tempC;
+            }
+        }
     }
-    return milliCelsius / 1000.0;
+    return fallbackTemp;
 #else
     return -1.0;
 #endif

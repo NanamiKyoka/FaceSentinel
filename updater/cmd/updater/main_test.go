@@ -265,3 +265,25 @@ func TestApplyManifestModelAndCfgRolloutAndRollback(t *testing.T) {
 		t.Fatalf("unexpected reports: %v", reported)
 	}
 }
+
+func TestIsCompatibleArchAndDefaultHealthEndpoint(t *testing.T) {
+	if !isCompatibleArch("") || !isCompatibleArch("noarch") || !isCompatibleArch("ANY") {
+		t.Fatalf("expected wildcard arch values to match")
+	}
+	if !isCompatibleArch(runtime.GOARCH) || !isCompatibleArch(runtime.GOOS+"-"+runtime.GOARCH) {
+		t.Fatalf("expected host arch %s-%s to match", runtime.GOOS, runtime.GOARCH)
+	}
+	if isCompatibleArch("plan9-riscv64") {
+		t.Fatalf("unexpected match for foreign arch")
+	}
+
+	t.Setenv("FACESENTINEL_PORT", "8123")
+	t.Setenv("FACESENTINEL_HEALTH_URL", "")
+	if got := defaultHealthEndpoint(); got != "http://127.0.0.1:8123/api/health" {
+		t.Fatalf("unexpected port-derived endpoint: %s", got)
+	}
+	t.Setenv("FACESENTINEL_HEALTH_URL", "http://127.0.0.1:9999/custom")
+	if got := defaultHealthEndpoint(); got != "http://127.0.0.1:9999/custom" {
+		t.Fatalf("unexpected explicit health url: %s", got)
+	}
+}

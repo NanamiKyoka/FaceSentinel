@@ -386,9 +386,16 @@ bool CameraWorker::openCamera(cv::VideoCapture &cap,
         }
     }
 
+    const QString backend = qEnvironmentVariable("FACESENTINEL_CAMERA_BACKEND", QStringLiteral("auto")).trimmed().toLower();
+    if (backend == QStringLiteral("sim")) {
+        return false;
+    }
+
 #ifdef Q_OS_LINUX
-    const bool preferV4l2 = (qEnvironmentVariable("FACESENTINEL_PREFER_V4L2", QStringLiteral("0")) == QStringLiteral("1"));
-    if (!preferV4l2) {
+    const bool preferV4l2 = (qEnvironmentVariable("FACESENTINEL_PREFER_V4L2", QStringLiteral("0")) == QStringLiteral("1"))
+        || (backend == QStringLiteral("v4l2"))
+        || (backend == QStringLiteral("gstreamer"));
+    if (!preferV4l2 && (backend == QStringLiteral("auto") || backend == QStringLiteral("libcamera"))) {
         const QStringList libcamPipes = {
             QStringLiteral("libcamerasrc ! video/x-raw,format=NV12,width=1280,height=720 ! "
                            "videoconvert ! video/x-raw,format=BGR ! appsink drop=1 sync=false"),
@@ -408,27 +415,54 @@ bool CameraWorker::openCamera(cv::VideoCapture &cap,
         }
     }
 
-    const QString videoDev = qEnvironmentVariable("FACESENTINEL_VIDEO_DEV", QStringLiteral("/dev/video0"));
-    const QStringList pipes = {
-        QStringLiteral("v4l2src device=%1 ! video/x-raw,format=YUY2,width=1280,height=720 ! "
-                       "videoconvert ! video/x-raw,format=BGR ! appsink drop=1 sync=false").arg(videoDev),
-        QStringLiteral("v4l2src device=%1 ! video/x-raw,format=YUY2 ! "
-                       "videoconvert ! video/x-raw,format=BGR ! appsink drop=1 sync=false").arg(videoDev),
-        QStringLiteral("v4l2src device=%1 ! video/x-raw,format=YUY2,width=1920,height=1080 ! "
-                       "videoconvert ! video/x-raw,format=BGR ! appsink drop=1 sync=false").arg(videoDev),
-    };
-    for (const QString &pipe : pipes) {
-        if (cap.open(pipe.toStdString(), cv::CAP_GSTREAMER)) {
-            const int actualW = static_cast<int>(cap.get(cv::CAP_PROP_FRAME_WIDTH));
-            const int actualH = static_cast<int>(cap.get(cv::CAP_PROP_FRAME_HEIGHT));
-            sourceLabel = (actualW > 0 && actualH > 0)
-                ? QStringLiteral("%1 (%2x%3 GStreamer)").arg(videoDev).arg(actualW).arg(actualH)
-                : QStringLiteral("%1 (GStreamer)").arg(videoDev);
-            return true;
+    QString videoDev = qEnvironmentVariable("FACESENTINEL_VIDEO_DEV").trimmed();
+    if (videoDev.isEmpty()) {
+        bool idxOk = false;
+        const int camIdx = qEnvironmentVariableIntValue("FACESENTINEL_CAMERA_INDEX", &idxOk);
+        if (idxOk && camIdx >= 0) {
+            videoDev = QStringLiteral("/dev/video%1").arg(camIdx);
+        } else {
+            for (int idx = 0; idx < 10; ++idx) {
+                const QString cand = QStringLiteral("/dev/video%1").arg(idx);
+                if (QFile::exists(cand)) {
+                    videoDev = cand;
+                    break;
+                }
+            }
+            if (videoDev.isEmpty()) {
+                videoDev = QStringLiteral("/dev/video0");
+            }
         }
     }
 
-    if (cap.open(videoDev.toStdString(), cv::CAP_V4L2)) {
+    if (backend == QStringLiteral("auto") || backend == QStringLiteral("gstreamer")) {
+        const QStringList pipes = {
+            QStringLiteral("v4l2src device=%1 ! video/x-raw,format=YUY2,width=1280,height=720 ! "
+                           "videoconvert ! video/x-raw,format=BGR ! appsink drop=1 sync=false").arg(videoDev),
+            QStringLiteral("v4l2src device=%1 ! image/jpeg,width=1280,height=720 ! jpegdec ! "
+                           "videoconvert ! video/x-raw,format=BGR ! appsink drop=1 sync=false").arg(videoDev),
+            QStringLiteral("v4l2src device=%1 ! video/x-raw,format=YUY2 ! "
+                           "videoconvert ! video/x-raw,format=BGR ! appsink drop=1 sync=false").arg(videoDev),
+            QStringLiteral("v4l2src device=%1 ! videoconvert ! video/x-raw,format=BGR ! appsink drop=1 sync=false").arg(videoDev),
+            QStringLiteral("v4l2src device=%1 ! video/x-raw,format=YUY2,width=1920,height=1080 ! "
+                           "videoconvert ! video/x-raw,format=BGR ! appsink drop=1 sync=false").arg(videoDev),
+        };
+        for (const QString &pipe : pipes) {
+            if (cap.open(pipe.toStdString(), cv::CAP_GSTREAMER)) {
+                const int actualW = static_cast<int>(cap.get(cv::CAP_PROP_FRAME_WIDTH));
+                const int actualH = static_cast<int>(cap.get(cv::CAP_PROP_FRAME_HEIGHT));
+                sourceLabel = (actualW > 0 && actualH > 0)
+                    ? QStringLiteral("%1 (%2x%3 GStreamer)").arg(videoDev).arg(actualW).arg(actualH)
+                    : QStringLiteral("%1 (GStreamer)").arg(videoDev);
+                return true;
+            }
+        }
+    }
+
+    if (cap.open(videoDev.toStdString(), cv::CAP_V4L2) || cap.open(videoDev.toStdString(), cv::CAP_ANY)) {
+        cap.set(cv::CAP_PROP_FOURCC, cv::VideoWriter::fourcc('M', 'J', 'P', 'G'));
+        cap.set(cv::CAP_PROP_FRAME_WIDTH, 1280);
+        cap.set(cv::CAP_PROP_FRAME_HEIGHT, 720);
         const int actualW = static_cast<int>(cap.get(cv::CAP_PROP_FRAME_WIDTH));
         const int actualH = static_cast<int>(cap.get(cv::CAP_PROP_FRAME_HEIGHT));
         sourceLabel = QStringLiteral("%1 (%2x%3 V4L2)").arg(videoDev).arg(actualW).arg(actualH);
@@ -439,7 +473,10 @@ bool CameraWorker::openCamera(cv::VideoCapture &cap,
     const int camIndex = qEnvironmentVariableIntValue("FACESENTINEL_CAMERA_INDEX", &ok);
     const int idx = ok ? camIndex : 0;
 
-    if (cap.open(idx, cv::CAP_DSHOW) || cap.open(idx, cv::CAP_ANY)) {
+    const bool opened = (backend == QStringLiteral("dshow"))
+        ? cap.open(idx, cv::CAP_DSHOW)
+        : (cap.open(idx, cv::CAP_DSHOW) || cap.open(idx, cv::CAP_MSMF) || cap.open(idx, cv::CAP_ANY));
+    if (opened) {
         cap.set(cv::CAP_PROP_FOURCC, cv::VideoWriter::fourcc('M', 'J', 'P', 'G'));
         cap.set(cv::CAP_PROP_FRAME_WIDTH, 1280);
         cap.set(cv::CAP_PROP_FRAME_HEIGHT, 720);

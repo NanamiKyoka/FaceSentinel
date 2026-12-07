@@ -103,6 +103,7 @@ private slots:
 
         id1.setHubUrl(QStringLiteral("http://192.168.31.10:8080/"));
         id1.setMqttBroker(QStringLiteral("tcp://192.168.31.10:1883"));
+        id1.setMqttAuth(QStringLiteral("edge_u"), QStringLiteral("edge_p"));
 
         DeviceIdentity::Credentials creds;
         creds.deviceId = QStringLiteral("dev-123");
@@ -115,12 +116,17 @@ private slots:
 
         qunsetenv("FACESENTINEL_HUB_URL");
         qunsetenv("FACESENTINEL_MQTT_BROKER");
+        qunsetenv("FACESENTINEL_MQTT_USER");
+        qunsetenv("FACESENTINEL_MQTT_PASS");
 
         DeviceIdentity id2;
         id2.initialize();
         QVERIFY(id2.isPaired());
+        QCOMPARE(id2.hwUid(), id1.hwUid());
         QCOMPARE(id2.hubUrl(), QStringLiteral("http://192.168.31.10:8080"));
         QCOMPARE(id2.mqttBroker(), QStringLiteral("tcp://192.168.31.10:1883"));
+        QCOMPARE(id2.mqttUser(), QStringLiteral("edge_u"));
+        QCOMPARE(id2.mqttPass(), QStringLiteral("edge_p"));
         QCOMPARE(id2.credentials().deviceCode, QStringLiteral("DORM-E3-IN"));
 
         QVERIFY(id2.clearCredentials());

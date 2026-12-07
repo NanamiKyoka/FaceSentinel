@@ -54,6 +54,10 @@ private:
     QString m_lastReason = QStringLiteral("待机上锁");
 
     int m_gpioPin = -1;
+    int m_gpioLineFd = -1;
+    bool m_gpioActiveLow = false;
+    QString m_unlockCmd;
+    QString m_lockCmd;
     int m_doorOpenTimeoutSec = 10;
 
     QTimer m_relockTimer;

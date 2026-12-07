@@ -8,6 +8,7 @@
 #include <QJsonObject>
 #include <QStandardPaths>
 #include <QSysInfo>
+#include <QUuid>
 
 #include <algorithm>
 
@@ -22,6 +23,45 @@ QString readTrimmedTextFile(const QString &path)
     QByteArray raw = f.readAll();
     raw.replace('\0', "");
     return QString::fromUtf8(raw).trimmed();
+}
+
+QString firstPhysicalMacAddress()
+{
+#ifdef Q_OS_LINUX
+    const QDir netDir(QStringLiteral("/sys/class/net"));
+    QStringList ifaces = netDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+    auto isVirtual = [](const QString &name) {
+        return name == QStringLiteral("lo")
+            || name.startsWith(QStringLiteral("docker"))
+            || name.startsWith(QStringLiteral("veth"))
+            || name.startsWith(QStringLiteral("br-"))
+            || name.startsWith(QStringLiteral("virbr"))
+            || name.startsWith(QStringLiteral("tun"))
+            || name.startsWith(QStringLiteral("tap"));
+    };
+
+    for (const QString &iface : ifaces) {
+        if (isVirtual(iface) || iface.startsWith(QStringLiteral("wl"))) {
+            continue;
+        }
+        QString mac = readTrimmedTextFile(netDir.filePath(iface + QStringLiteral("/address")));
+        mac.replace(':', "");
+        if (!mac.isEmpty() && mac != QStringLiteral("000000000000")) {
+            return mac;
+        }
+    }
+    for (const QString &iface : ifaces) {
+        if (isVirtual(iface)) {
+            continue;
+        }
+        QString mac = readTrimmedTextFile(netDir.filePath(iface + QStringLiteral("/address")));
+        mac.replace(':', "");
+        if (!mac.isEmpty() && mac != QStringLiteral("000000000000")) {
+            return mac;
+        }
+    }
+#endif
+    return {};
 }
 
 } // namespace
@@ -43,9 +83,17 @@ void DeviceIdentity::initialize()
 
     m_hwUid = resolveHwUid();
     m_hubUrl = qEnvironmentVariable("FACESENTINEL_HUB_URL", QStringLiteral("http://127.0.0.1:8080"));
+    if (m_hubUrl.endsWith('/')) {
+        m_hubUrl.chop(1);
+    }
     m_mqttBroker = qEnvironmentVariable("FACESENTINEL_MQTT_BROKER", QStringLiteral("tcp://127.0.0.1:1883"));
+    m_mqttUser = qEnvironmentVariable("FACESENTINEL_MQTT_USER").trimmed();
+    m_mqttPass = qEnvironmentVariable("FACESENTINEL_MQTT_PASS");
 
     loadFromDisk();
+    if (!QFile::exists(credentialsFilePath())) {
+        writeToDisk();
+    }
 }
 
 QString DeviceIdentity::instanceId() const
@@ -110,6 +158,23 @@ void DeviceIdentity::setMqttBroker(const QString &broker)
     writeToDisk();
 }
 
+QString DeviceIdentity::mqttUser() const
+{
+    return m_mqttUser;
+}
+
+QString DeviceIdentity::mqttPass() const
+{
+    return m_mqttPass;
+}
+
+void DeviceIdentity::setMqttAuth(const QString &user, const QString &pass)
+{
+    m_mqttUser = user.trimmed();
+    m_mqttPass = pass;
+    writeToDisk();
+}
+
 bool DeviceIdentity::isPaired() const
 {
     return !m_creds.deviceId.isEmpty() && !m_creds.deviceToken.isEmpty();
@@ -171,11 +236,10 @@ QString DeviceIdentity::resolveHwUid() const
 #ifdef Q_OS_LINUX
     baseId = readTrimmedTextFile(QStringLiteral("/proc/device-tree/serial-number"));
     if (baseId.isEmpty()) {
-        baseId = readTrimmedTextFile(QStringLiteral("/sys/class/net/eth0/address"));
-        baseId.replace(':', "");
+        baseId = readTrimmedTextFile(QStringLiteral("/etc/machine-id"));
     }
     if (baseId.isEmpty()) {
-        baseId = readTrimmedTextFile(QStringLiteral("/etc/machine-id"));
+        baseId = firstPhysicalMacAddress();
     }
 #endif
     if (baseId.isEmpty()) {
@@ -183,6 +247,9 @@ QString DeviceIdentity::resolveHwUid() const
     }
     if (baseId.isEmpty()) {
         baseId = QSysInfo::machineHostName();
+    }
+    if (baseId.isEmpty()) {
+        baseId = QUuid::createUuid().toString(QUuid::WithoutBraces);
     }
     if (!m_instanceId.isEmpty()) {
         return QStringLiteral("%1:%2").arg(baseId, m_instanceId);
@@ -206,13 +273,26 @@ bool DeviceIdentity::loadFromDisk()
         return false;
     }
     const QJsonObject obj = doc.object();
+    const QString savedHwUid = obj.value(QStringLiteral("hw_uid")).toString().trimmed();
+    if (!savedHwUid.isEmpty()) {
+        if (m_instanceId.isEmpty() || savedHwUid.endsWith(QStringLiteral(":") + m_instanceId)) {
+            m_hwUid = savedHwUid;
+        }
+    }
+
     const QString savedHub = obj.value(QStringLiteral("hub_url")).toString().trimmed();
     const QString savedMqtt = obj.value(QStringLiteral("mqtt_broker")).toString().trimmed();
+    const QString savedMqttUser = obj.value(QStringLiteral("mqtt_user")).toString().trimmed();
+    const QString savedMqttPass = obj.value(QStringLiteral("mqtt_pass")).toString();
     if (!savedHub.isEmpty() && qEnvironmentVariableIsEmpty("FACESENTINEL_HUB_URL")) {
         m_hubUrl = savedHub;
     }
     if (!savedMqtt.isEmpty() && qEnvironmentVariableIsEmpty("FACESENTINEL_MQTT_BROKER")) {
         m_mqttBroker = savedMqtt;
+    }
+    if (!savedMqttUser.isEmpty() && qEnvironmentVariableIsEmpty("FACESENTINEL_MQTT_USER")) {
+        m_mqttUser = savedMqttUser;
+        m_mqttPass = savedMqttPass;
     }
 
     m_creds.deviceId = obj.value(QStringLiteral("device_id")).toString();
@@ -230,6 +310,10 @@ bool DeviceIdentity::writeToDisk() const
     obj[QStringLiteral("hw_uid")] = m_hwUid;
     obj[QStringLiteral("hub_url")] = m_hubUrl;
     obj[QStringLiteral("mqtt_broker")] = m_mqttBroker;
+    if (!m_mqttUser.isEmpty()) {
+        obj[QStringLiteral("mqtt_user")] = m_mqttUser;
+        obj[QStringLiteral("mqtt_pass")] = m_mqttPass;
+    }
     obj[QStringLiteral("device_id")] = m_creds.deviceId;
     obj[QStringLiteral("device_code")] = m_creds.deviceCode;
     obj[QStringLiteral("building_id")] = m_creds.buildingId;

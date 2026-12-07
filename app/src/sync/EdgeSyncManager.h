@@ -40,6 +40,7 @@ public:
     Q_INVOKABLE void unpairAndReset();
     Q_INVOKABLE void syncNow();
     Q_INVOKABLE void flushOutboxNow();
+    void reconnectWithUpdatedConfig();
 
     void notifyMqttConnected();
     void notifyMqttConnectionLost(const QString &cause);
