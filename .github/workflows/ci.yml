@@ -1,0 +1,101 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  go-and-web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: web/package-lock.json
+
+      - name: Test Web & Build Embedded Assets
+        working-directory: web
+        run: |
+          npm ci
+          npm test
+          npm run build
+
+      - name: Test Go Hub & Updater
+        run: |
+          cd hub && go test ./...
+          cd ../updater && go test ./...
+
+  linux-extractor:
+    runs-on: ubuntu-latest
+    container:
+      image: debian:trixie-slim
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Build Dependencies
+        run: |
+          apt-get update && apt-get install -y --no-install-recommends \
+            ca-certificates curl build-essential cmake ninja-build pkg-config qt6-base-dev libopencv-dev
+
+      - name: Sync ONNX Models
+        run: sh ./scripts/sync_models.sh
+
+      - name: Configure, Build & Test Engine
+        run: |
+          cmake --preset linux-extractor-release -DBUILD_TESTS=ON
+          cmake --build build/linux-extractor-release -j"$(nproc)"
+          ctest --test-dir build/linux-extractor-release --output-on-failure
+
+  windows-edge:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Qt 6
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.8.3"
+          modules: qtwebsockets
+          archives: qtbase qtdeclarative qtquickcontrols2 qtshadertools qtwebsockets
+
+      - name: Setup vcpkg
+        uses: lukka/run-vcpkg@v11
+        with:
+          vcpkgGitCommitId: "2025.03.19"
+          vcpkgDirectory: "${{ github.workspace }}/vcpkg"
+          doNotUpdateToolchain: true
+
+      - name: Install OpenCV & Paho MQTT via vcpkg
+        shell: pwsh
+        run: |
+          & "${{ github.workspace }}\vcpkg\vcpkg.exe" install opencv4[core,dnn,imgcodecs,imgproc,objdetect,videoio]:x64-windows paho-mqtt:x64-windows
+
+      - name: Sync ONNX Models
+        shell: pwsh
+        run: .\scripts\sync_models.ps1
+
+      - name: Setup MSVC & Build
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Configure, Build & Test
+        shell: pwsh
+        run: |
+          $env:QT_DIR = $env:Qt6_DIR
+          $env:VCPKG_ROOT = "${{ github.workspace }}\vcpkg"
+          . .\scripts\common.ps1
+          $null = Initialize-FaceSentinelToolchainEnv
+          cmake --preset windows-msvc-release
+          cmake --build --preset windows-msvc-release -j 4
+          ctest --test-dir build/windows-msvc-release --output-on-failure
+          .\scripts\package_windows_edge.ps1
