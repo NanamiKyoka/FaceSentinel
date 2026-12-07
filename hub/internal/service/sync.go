@@ -40,6 +40,10 @@ type EdgePolicy struct {
 	LivenessThreshold float64 `json:"liveness_threshold"`
 	MatchThreshold    float64 `json:"match_threshold"`
 	CooldownSec       int     `json:"cooldown_sec"`
+	CurfewEnabled     bool    `json:"curfew_enabled"`
+	CurfewStart       string  `json:"curfew_start"`
+	CurfewEnd         string  `json:"curfew_end"`
+	CurfewBlockExit   bool    `json:"curfew_block_exit"`
 }
 
 type SyncChangesResponse struct {
@@ -346,5 +350,17 @@ func (s *SyncService) loadEdgePolicy(ctx context.Context, deviceID uuid.UUID) (*
 	if err != nil {
 		return nil, err
 	}
+	curfew := DefaultCurfewPolicy()
+	var raw []byte
+	if qErr := s.pool.QueryRow(ctx, `SELECT value_json FROM system_settings WHERE setting_key = 'curfew_policy'`).Scan(&raw); qErr == nil {
+		var parsed CurfewPolicy
+		if json.Unmarshal(raw, &parsed) == nil {
+			curfew = normalizeCurfewPolicy(parsed)
+		}
+	}
+	p.CurfewEnabled = curfew.Enabled
+	p.CurfewStart = curfew.CurfewTime
+	p.CurfewEnd = curfew.MorningTime
+	p.CurfewBlockExit = curfew.BlockExit
 	return &p, nil
 }

@@ -162,6 +162,10 @@ private slots:
         QVERIFY(!isWithinDailySchedule(nightSched, morning));
 
         QVERIFY(isWithinDailySchedule(QStringLiteral("{}"), morning));
+
+        QCOMPARE(calculateCurfewLateMinutes(QStringLiteral("23:00"), QStringLiteral("05:30"), night), 15);
+        QCOMPARE(calculateCurfewLateMinutes(QStringLiteral("23:00"), QStringLiteral("05:30"), early), 360);
+        QCOMPARE(calculateCurfewLateMinutes(QStringLiteral("23:00"), QStringLiteral("05:30"), morning), -1);
     }
 
     void testDoorControllerStateAndTimeout()

@@ -274,6 +274,7 @@ void WebServer::setupRoutes()
                 obj[QStringLiteral("face_count")] = m_controllerObject->property("faceCount").toInt();
                 obj[QStringLiteral("inference_mode")] = m_controllerObject->property("inferenceMode").toString();
                 obj[QStringLiteral("live_liveness_status")] = m_controllerObject->property("liveLivenessStatus").toString();
+                obj[QStringLiteral("live_event_type")] = m_controllerObject->property("liveEventType").toString();
                 obj[QStringLiteral("live_liveness_text")] = m_controllerObject->property("liveLivenessText").toString();
                 obj[QStringLiteral("live_liveness_score")] = m_controllerObject->property("liveLivenessScore").toDouble();
                 obj[QStringLiteral("live_matched_name")] = m_controllerObject->property("liveMatchedName").toString();
@@ -281,6 +282,10 @@ void WebServer::setupRoutes()
                 obj[QStringLiteral("liveness_threshold")] = m_controllerObject->property("livenessThreshold").toDouble();
                 obj[QStringLiteral("match_threshold")] = m_controllerObject->property("matchThreshold").toDouble();
                 obj[QStringLiteral("cooldown_sec")] = m_controllerObject->property("cooldownSec").toInt();
+                obj[QStringLiteral("curfew_enabled")] = m_controllerObject->property("curfewEnabled").toBool();
+                obj[QStringLiteral("curfew_start")] = m_controllerObject->property("curfewStart").toString();
+                obj[QStringLiteral("curfew_end")] = m_controllerObject->property("curfewEnd").toString();
+                obj[QStringLiteral("curfew_block_exit")] = m_controllerObject->property("curfewBlockExit").toBool();
                 const double temp = m_monitor->cpuTempC();
                 obj[QStringLiteral("cpu_temp_c")] = temp >= 0.0 ? QJsonValue(temp) : QJsonValue(QJsonValue::Null);
                 body = jsonBytes(obj);

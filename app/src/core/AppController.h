@@ -48,6 +48,10 @@ class AppController : public QObject
     Q_PROPERTY(double livenessThreshold READ livenessThreshold WRITE setLivenessThreshold NOTIFY settingsChanged)
     Q_PROPERTY(double matchThreshold READ matchThreshold WRITE setMatchThreshold NOTIFY settingsChanged)
     Q_PROPERTY(int cooldownSec READ cooldownSec WRITE setCooldownSec NOTIFY settingsChanged)
+    Q_PROPERTY(bool curfewEnabled READ curfewEnabled WRITE setCurfewEnabled NOTIFY settingsChanged)
+    Q_PROPERTY(QString curfewStart READ curfewStart WRITE setCurfewStart NOTIFY settingsChanged)
+    Q_PROPERTY(QString curfewEnd READ curfewEnd WRITE setCurfewEnd NOTIFY settingsChanged)
+    Q_PROPERTY(bool curfewBlockExit READ curfewBlockExit WRITE setCurfewBlockExit NOTIFY settingsChanged)
     Q_PROPERTY(bool webServerRunning READ webServerRunning NOTIFY stateChanged)
     Q_PROPERTY(QString webDashboardUrl READ webDashboardUrl NOTIFY stateChanged)
 
@@ -81,6 +85,7 @@ class AppController : public QObject
     Q_PROPERTY(double faceNormW READ faceNormW NOTIFY analysisUpdated)
     Q_PROPERTY(double faceNormH READ faceNormH NOTIFY analysisUpdated)
     Q_PROPERTY(QString liveLivenessStatus READ liveLivenessStatus NOTIFY analysisUpdated)
+    Q_PROPERTY(QString liveEventType READ liveEventType NOTIFY analysisUpdated)
     Q_PROPERTY(QString liveLivenessText READ liveLivenessText NOTIFY analysisUpdated)
     Q_PROPERTY(double liveLivenessScore READ liveLivenessScore NOTIFY analysisUpdated)
     Q_PROPERTY(QString liveMatchedName READ liveMatchedName NOTIFY analysisUpdated)
@@ -125,6 +130,14 @@ public:
     void setMatchThreshold(double threshold);
     int cooldownSec() const;
     void setCooldownSec(int sec);
+    bool curfewEnabled() const;
+    void setCurfewEnabled(bool enabled);
+    QString curfewStart() const;
+    void setCurfewStart(const QString &hhmm);
+    QString curfewEnd() const;
+    void setCurfewEnd(const QString &hhmm);
+    bool curfewBlockExit() const;
+    void setCurfewBlockExit(bool block);
     bool webServerRunning() const;
     QString webDashboardUrl() const;
 
@@ -161,6 +174,7 @@ public:
     double faceNormW() const;
     double faceNormH() const;
     QString liveLivenessStatus() const;
+    QString liveEventType() const;
     QString liveLivenessText() const;
     double liveLivenessScore() const;
     QString liveMatchedName() const;
@@ -215,6 +229,7 @@ private slots:
                                int matchedPersonId,
                                const QString &matchedPersonUuid,
                                const QString &matchedName,
+                               const QString &matchedPersonType,
                                qint64 matchedValidFrom,
                                qint64 matchedValidTo,
                                const QString &matchedScheduleJson,
@@ -247,6 +262,10 @@ private:
     double m_matchThreshold = 0.363;
     int m_cooldownSec = 4;
     int m_doorOpenTimeoutSec = 10;
+    bool m_curfewEnabled = true;
+    QString m_curfewStart = QStringLiteral("23:00");
+    QString m_curfewEnd = QStringLiteral("05:30");
+    bool m_curfewBlockExit = false;
 
     bool m_faceDetected = false;
     int m_faceCount = 0;
@@ -256,6 +275,7 @@ private:
     double m_faceNormW = 0.0;
     double m_faceNormH = 0.0;
     QString m_liveLivenessStatus = QStringLiteral("NONE");
+    QString m_liveEventType = QStringLiteral("NONE");
     QString m_liveLivenessText = QStringLiteral("等待识别");
     double m_liveLivenessScore = 0.0;
     QString m_liveMatchedName;

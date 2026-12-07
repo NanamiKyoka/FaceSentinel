@@ -4,13 +4,50 @@ import (
 	"bytes"
 	"context"
 	"encoding/csv"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
 	"time"
 
+	"facesentinel/hub/internal/mqtt"
+
 	"github.com/google/uuid"
 )
+
+type CurfewPolicy struct {
+	Enabled         bool   `json:"enabled"`
+	CurfewTime      string `json:"curfew_time"`
+	MorningTime     string `json:"morning_time"`
+	BlockExit       bool   `json:"block_exit"`
+	AbsentThreshold int    `json:"absent_threshold"`
+}
+
+func DefaultCurfewPolicy() CurfewPolicy {
+	return CurfewPolicy{
+		Enabled:         true,
+		CurfewTime:      "23:00",
+		MorningTime:     "05:30",
+		BlockExit:       false,
+		AbsentThreshold: 2,
+	}
+}
+
+func normalizeCurfewPolicy(in CurfewPolicy) CurfewPolicy {
+	_, curfewStr := parseClockMinutes(in.CurfewTime, 23, 0)
+	_, morningStr := parseClockMinutes(in.MorningTime, 5, 30)
+	absent := in.AbsentThreshold
+	if absent < 1 || absent > 30 {
+		absent = 2
+	}
+	return CurfewPolicy{
+		Enabled:         in.Enabled,
+		CurfewTime:      curfewStr,
+		MorningTime:     morningStr,
+		BlockExit:       in.BlockExit,
+		AbsentThreshold: absent,
+	}
+}
 
 type CurfewQuery struct {
 	CurfewTime   string
@@ -101,7 +138,7 @@ func (s *AuditService) GetCurfewStats(ctx context.Context, q CurfewQuery) (*Curf
 		INNER JOIN devices d ON d.device_id = l.device_id
 		INNER JOIN buildings b ON b.id = d.building_id
 		LEFT JOIN persons p ON p.person_uuid = l.person_uuid
-		WHERE l.event_type = 'PASS'
+		WHERE l.event_type IN ('PASS', 'LATE_RETURN')
 		  AND l.person_uuid IS NOT NULL
 		  AND l.direction IN ('IN', 'BOTH')
 		  AND l.occurred_at >= $1`
@@ -153,8 +190,8 @@ func (s *AuditService) GetCurfewStats(ctx context.Context, q CurfewQuery) (*Curf
 
 	studentQuery := `
 		SELECT p.person_uuid, p.person_no, p.name, COALESCE(b.name, '未分配楼栋'), p.room_no, p.created_at,
-		       MAX(l.occurred_at) FILTER (WHERE l.event_type = 'PASS' AND l.direction IN ('IN', 'BOTH')) AS last_in_at,
-		       MAX(l.occurred_at) FILTER (WHERE l.event_type = 'PASS' AND l.direction = 'OUT') AS last_out_at
+		       MAX(l.occurred_at) FILTER (WHERE l.event_type IN ('PASS', 'LATE_RETURN') AND l.direction IN ('IN', 'BOTH')) AS last_in_at,
+		       MAX(l.occurred_at) FILTER (WHERE l.event_type IN ('PASS', 'LATE_RETURN') AND l.direction = 'OUT') AS last_out_at
 		FROM persons p
 		LEFT JOIN buildings b ON b.id = p.home_building_id
 		LEFT JOIN access_logs l ON l.person_uuid = p.person_uuid
@@ -282,4 +319,59 @@ func (s *AuditService) ExportCurfewCSV(ctx context.Context, q CurfewQuery) ([]by
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+func (s *AuditService) GetCurfewPolicy(ctx context.Context) (CurfewPolicy, error) {
+	def := DefaultCurfewPolicy()
+	if s.pool == nil {
+		return def, nil
+	}
+	var raw []byte
+	err := s.pool.QueryRow(ctx, `SELECT value_json FROM system_settings WHERE setting_key = 'curfew_policy'`).Scan(&raw)
+	if err != nil {
+		return def, nil
+	}
+	var p CurfewPolicy
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return def, nil
+	}
+	return normalizeCurfewPolicy(p), nil
+}
+
+func (s *AuditService) UpdateCurfewPolicy(ctx context.Context, in CurfewPolicy, mqttClient *mqtt.Client) (CurfewPolicy, error) {
+	p := normalizeCurfewPolicy(in)
+	raw, err := json.Marshal(p)
+	if err != nil {
+		return p, err
+	}
+	_, err = s.pool.Exec(ctx,
+		`INSERT INTO system_settings (setting_key, value_json, updated_at)
+		 VALUES ('curfew_policy', $1, NOW())
+		 ON CONFLICT (setting_key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = NOW()`,
+		raw,
+	)
+	if err != nil {
+		return p, err
+	}
+
+	if mqttClient != nil && mqttClient.IsConnected() {
+		rows, qErr := s.pool.Query(ctx, `SELECT device_id FROM devices WHERE status <> 'DISABLED'`)
+		if qErr == nil {
+			defer rows.Close()
+			params := map[string]any{
+				"curfew_enabled":    p.Enabled,
+				"curfew_start":      p.CurfewTime,
+				"curfew_end":        p.MorningTime,
+				"curfew_block_exit": p.BlockExit,
+			}
+			for rows.Next() {
+				var devID uuid.UUID
+				if scanErr := rows.Scan(&devID); scanErr == nil {
+					_ = mqttClient.PublishCommand(devID.String(), "UPDATE_CONFIG", params, 120)
+				}
+			}
+		}
+	}
+
+	return p, nil
 }

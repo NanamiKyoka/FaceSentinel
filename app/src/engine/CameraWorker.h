@@ -60,6 +60,7 @@ signals:
                        int matchedPersonId,
                        const QString &matchedPersonUuid,
                        const QString &matchedName,
+                       const QString &matchedPersonType,
                        qint64 matchedValidFrom,
                        qint64 matchedValidTo,
                        const QString &matchedScheduleJson,

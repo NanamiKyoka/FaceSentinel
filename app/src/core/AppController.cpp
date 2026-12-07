@@ -87,6 +87,36 @@ AppController::AppController(QObject *parent)
             m_door.setDoorOpenTimeoutSec(m_doorOpenTimeoutSec);
             savePersistedSettings();
         }
+        bool curfewChanged = false;
+        if (params.contains(QStringLiteral("curfew_enabled"))) {
+            m_curfewEnabled = params.value(QStringLiteral("curfew_enabled")).toBool(m_curfewEnabled);
+            curfewChanged = true;
+        }
+        if (params.contains(QStringLiteral("curfew_start"))) {
+            const QString s = params.value(QStringLiteral("curfew_start")).toString().trimmed();
+            int tmpMin = 0;
+            if (parseHHmmMinutes(s, tmpMin)) {
+                m_curfewStart = s;
+                curfewChanged = true;
+            }
+        }
+        if (params.contains(QStringLiteral("curfew_end"))) {
+            const QString e = params.value(QStringLiteral("curfew_end")).toString().trimmed();
+            int tmpMin = 0;
+            if (parseHHmmMinutes(e, tmpMin)) {
+                m_curfewEnd = e;
+                curfewChanged = true;
+            }
+        }
+        if (params.contains(QStringLiteral("curfew_block_exit"))) {
+            m_curfewBlockExit = params.value(QStringLiteral("curfew_block_exit")).toBool(m_curfewBlockExit);
+            curfewChanged = true;
+        }
+        if (curfewChanged) {
+            m_camera.clearCooldownHold();
+            savePersistedSettings();
+            emit settingsChanged();
+        }
     });
 
     connect(&m_camera, &CameraWorker::runningChanged, this, [this](bool running) {
@@ -96,6 +126,7 @@ AppController::AppController(QObject *parent)
             m_faceCount = 0;
             m_faceBoxes.clear();
             m_liveLivenessStatus = QStringLiteral("NONE");
+            m_liveEventType = QStringLiteral("NONE");
             m_liveLivenessText = QStringLiteral("等待识别");
             m_liveLivenessScore = 0.0;
             m_liveMatchedName.clear();
@@ -321,6 +352,74 @@ void AppController::setCooldownSec(int sec)
     emit settingsChanged();
 }
 
+bool AppController::curfewEnabled() const
+{
+    return m_curfewEnabled;
+}
+
+void AppController::setCurfewEnabled(bool enabled)
+{
+    if (m_curfewEnabled == enabled) {
+        return;
+    }
+    m_curfewEnabled = enabled;
+    m_camera.clearCooldownHold();
+    savePersistedSettings();
+    emit settingsChanged();
+}
+
+QString AppController::curfewStart() const
+{
+    return m_curfewStart;
+}
+
+void AppController::setCurfewStart(const QString &hhmm)
+{
+    const QString trimmed = hhmm.trimmed();
+    int mins = 0;
+    if (!parseHHmmMinutes(trimmed, mins) || m_curfewStart == trimmed) {
+        return;
+    }
+    m_curfewStart = trimmed;
+    m_camera.clearCooldownHold();
+    savePersistedSettings();
+    emit settingsChanged();
+}
+
+QString AppController::curfewEnd() const
+{
+    return m_curfewEnd;
+}
+
+void AppController::setCurfewEnd(const QString &hhmm)
+{
+    const QString trimmed = hhmm.trimmed();
+    int mins = 0;
+    if (!parseHHmmMinutes(trimmed, mins) || m_curfewEnd == trimmed) {
+        return;
+    }
+    m_curfewEnd = trimmed;
+    m_camera.clearCooldownHold();
+    savePersistedSettings();
+    emit settingsChanged();
+}
+
+bool AppController::curfewBlockExit() const
+{
+    return m_curfewBlockExit;
+}
+
+void AppController::setCurfewBlockExit(bool block)
+{
+    if (m_curfewBlockExit == block) {
+        return;
+    }
+    m_curfewBlockExit = block;
+    m_camera.clearCooldownHold();
+    savePersistedSettings();
+    emit settingsChanged();
+}
+
 bool AppController::webServerRunning() const
 {
     return m_webServer.isRunning();
@@ -510,6 +609,11 @@ QString AppController::liveLivenessStatus() const
     return m_liveLivenessStatus;
 }
 
+QString AppController::liveEventType() const
+{
+    return m_liveEventType;
+}
+
 QString AppController::liveLivenessText() const
 {
     return m_liveLivenessText;
@@ -658,6 +762,7 @@ void AppController::onCameraAnalysisReady(bool faceFound,
                                           int matchedPersonId,
                                           const QString &matchedPersonUuid,
                                           const QString &matchedName,
+                                          const QString &matchedPersonType,
                                           qint64 matchedValidFrom,
                                           qint64 matchedValidTo,
                                           const QString &matchedScheduleJson,
@@ -686,6 +791,7 @@ void AppController::onCameraAnalysisReady(bool faceFound,
             resetLivenessTracker();
         }
         m_liveLivenessStatus = QStringLiteral("NONE");
+        m_liveEventType = QStringLiteral("NONE");
         m_liveLivenessText = (inferenceMode == QStringLiteral("STANDBY"))
             ? QStringLiteral("待机休眠 · 等待人员靠近")
             : QStringLiteral("未检测到人脸");
@@ -699,6 +805,7 @@ void AppController::onCameraAnalysisReady(bool faceFound,
     if (faceCount > 1) {
         resetLivenessTracker();
         m_liveLivenessStatus = QStringLiteral("MULTI_FACE");
+        m_liveEventType = QStringLiteral("MULTI_FACE");
         m_liveLivenessText = qualityHint.isEmpty()
             ? QStringLiteral("检测到 %1 人同框 · 请单人通行").arg(faceCount)
             : qualityHint;
@@ -722,6 +829,7 @@ void AppController::onCameraAnalysisReady(bool faceFound,
 
     if (!qualityOk) {
         m_liveLivenessStatus = QStringLiteral("QUALITY_WARN");
+        m_liveEventType = QStringLiteral("QUALITY_WARN");
         m_liveLivenessText = qualityHint.isEmpty() ? QStringLiteral("请调整站位正对镜头") : qualityHint;
         m_liveLivenessScore = 0.0;
         m_liveMatchedName.clear();
@@ -794,6 +902,8 @@ void AppController::onCameraAnalysisReady(bool faceFound,
 
     QString eventType = QStringLiteral("STRANGER");
     bool allowOpen = false;
+    int lateMinutes = -1;
+    bool blockedByCurfewExit = false;
     if (hasMatched) {
         const bool withinValidity =
             (matchedValidFrom <= 0 || nowSec >= matchedValidFrom)
@@ -803,8 +913,22 @@ void AppController::onCameraAnalysisReady(bool faceFound,
         } else if (!isWithinSchedule(matchedScheduleJson, nowSec)) {
             eventType = QStringLiteral("OUT_OF_SCHEDULE");
         } else {
-            eventType = QStringLiteral("PASS");
-            allowOpen = true;
+            const int curfewLate = m_curfewEnabled
+                ? calculateCurfewLateMinutes(m_curfewStart, m_curfewEnd, nowSec)
+                : -1;
+            const bool isStudent = matchedPersonType.isEmpty() || matchedPersonType == QStringLiteral("STUDENT");
+            if (passDirection == QStringLiteral("IN") && curfewLate >= 0 && isStudent) {
+                eventType = QStringLiteral("LATE_RETURN");
+                lateMinutes = curfewLate;
+                allowOpen = true;
+            } else if (passDirection == QStringLiteral("OUT") && curfewLate >= 0 && m_curfewBlockExit && isStudent) {
+                eventType = QStringLiteral("OUT_OF_SCHEDULE");
+                blockedByCurfewExit = true;
+                allowOpen = false;
+            } else {
+                eventType = QStringLiteral("PASS");
+                allowOpen = true;
+            }
         }
     }
 
@@ -819,19 +943,25 @@ void AppController::onCameraAnalysisReady(bool faceFound,
         eventType = QStringLiteral("SPOOF_BLOCKED");
     } else if (smoothedStatus == QStringLiteral("UNCERTAIN")) {
         m_liveLivenessText = QStringLiteral("活体核验中...");
+        eventType = QStringLiteral("UNCERTAIN");
     } else if (isReal) {
-        if (eventType == QStringLiteral("PASS")) {
+        if (eventType == QStringLiteral("LATE_RETURN")) {
+            m_liveLivenessText = QStringLiteral("%1 · 晚归登记 (+%2分) 已开锁").arg(matchedName).arg(lateMinutes);
+        } else if (eventType == QStringLiteral("PASS")) {
             m_liveLivenessText = QStringLiteral("%1 · %2放行已开锁").arg(matchedName, dirLabel);
         } else if (eventType == QStringLiteral("EXPIRED")) {
             m_liveLivenessText = QStringLiteral("%1 · 授权已过期").arg(matchedName);
         } else if (eventType == QStringLiteral("OUT_OF_SCHEDULE")) {
-            m_liveLivenessText = QStringLiteral("%1 · 非允许通行时段").arg(matchedName);
+            m_liveLivenessText = blockedByCurfewExit
+                ? QStringLiteral("%1 · 宵禁时段禁止外出").arg(matchedName)
+                : QStringLiteral("%1 · 非允许通行时段").arg(matchedName);
         } else {
             m_liveLivenessText = QStringLiteral("活体真人 · 未授权人员");
         }
     } else {
         m_liveLivenessText = QStringLiteral("已检测到人脸");
     }
+    m_liveEventType = eventType;
 
     emit analysisUpdated();
 
@@ -888,7 +1018,10 @@ void AppController::onCameraAnalysisReady(bool faceFound,
         m_lastLoggedKey = logKey;
 
         if (allowOpen) {
-            m_door.unlockDoor(3000, QStringLiteral("%1放行: %2").arg(dirLabel, matchedName));
+            const QString unlockReason = (eventType == QStringLiteral("LATE_RETURN"))
+                ? QStringLiteral("晚归放行: %1 (+%2分)").arg(matchedName).arg(lateMinutes)
+                : QStringLiteral("%1放行: %2").arg(dirLabel, matchedName);
+            m_door.unlockDoor(3000, unlockReason);
         }
 
         const QString displayName = hasMatched
@@ -896,8 +1029,22 @@ void AppController::onCameraAnalysisReady(bool faceFound,
             : (isReal ? QStringLiteral("未授权访客") : QStringLiteral("假体拦截"));
 
         QString snapshotPath;
-        if (!allowOpen) {
+        if (!allowOpen || eventType == QStringLiteral("LATE_RETURN")) {
             snapshotPath = saveSnapshotIfPossible(eventType);
+        }
+
+        if (eventType == QStringLiteral("LATE_RETURN")) {
+            QJsonObject detail;
+            detail[QStringLiteral("person_uuid")] = matchedPersonUuid;
+            detail[QStringLiteral("person_name")] = matchedName;
+            detail[QStringLiteral("direction")] = passDirection;
+            detail[QStringLiteral("late_minutes")] = lateMinutes;
+            detail[QStringLiteral("device_code")] = m_identity.credentials().deviceCode;
+            m_database.recordOutboxAlert(
+                QStringLiteral("LATE_RETURN"),
+                QStringLiteral("WARN"),
+                QString::fromUtf8(QJsonDocument(detail).toJson(QJsonDocument::Compact)),
+                nowSec);
         }
 
         QVariantMap createdLog;
@@ -952,6 +1099,23 @@ void AppController::loadPersistedSettings()
     if (savedDir == QStringLiteral("IN") || savedDir == QStringLiteral("OUT")) {
         m_activeDirection = savedDir;
     }
+    const QString savedCurfewEnabled = m_database.getStateValue(QStringLiteral("cfg_curfew_enabled"));
+    if (!savedCurfewEnabled.isEmpty()) {
+        m_curfewEnabled = (savedCurfewEnabled != QStringLiteral("0"));
+    }
+    const QString savedCurfewStart = m_database.getStateValue(QStringLiteral("cfg_curfew_start")).trimmed();
+    int tmpMin = 0;
+    if (parseHHmmMinutes(savedCurfewStart, tmpMin)) {
+        m_curfewStart = savedCurfewStart;
+    }
+    const QString savedCurfewEnd = m_database.getStateValue(QStringLiteral("cfg_curfew_end")).trimmed();
+    if (parseHHmmMinutes(savedCurfewEnd, tmpMin)) {
+        m_curfewEnd = savedCurfewEnd;
+    }
+    const QString savedBlockExit = m_database.getStateValue(QStringLiteral("cfg_curfew_block_exit"));
+    if (!savedBlockExit.isEmpty()) {
+        m_curfewBlockExit = (savedBlockExit == QStringLiteral("1"));
+    }
 
     m_camera.setInferenceFpsLimit(m_inferenceFpsLimit);
     m_camera.setMatchThreshold(m_matchThreshold);
@@ -968,6 +1132,10 @@ void AppController::savePersistedSettings()
     m_database.setStateValue(QStringLiteral("cfg_cooldown_sec"), QString::number(m_cooldownSec));
     m_database.setStateValue(QStringLiteral("cfg_door_open_timeout_sec"), QString::number(m_doorOpenTimeoutSec));
     m_database.setStateValue(QStringLiteral("cfg_active_direction"), m_activeDirection);
+    m_database.setStateValue(QStringLiteral("cfg_curfew_enabled"), m_curfewEnabled ? QStringLiteral("1") : QStringLiteral("0"));
+    m_database.setStateValue(QStringLiteral("cfg_curfew_start"), m_curfewStart);
+    m_database.setStateValue(QStringLiteral("cfg_curfew_end"), m_curfewEnd);
+    m_database.setStateValue(QStringLiteral("cfg_curfew_block_exit"), m_curfewBlockExit ? QStringLiteral("1") : QStringLiteral("0"));
 }
 
 void AppController::resetLivenessTracker()

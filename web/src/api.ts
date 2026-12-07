@@ -188,6 +188,14 @@ export interface CurfewStatsResponse {
   consecutive_absent: ConsecutiveAbsentItem[]
 }
 
+export interface CurfewPolicy {
+  enabled: boolean
+  curfew_time: string
+  morning_time: string
+  block_exit: boolean
+  absent_threshold: number
+}
+
 export interface BatchImportRowResult {
   row: number
   person_no: string
@@ -447,4 +455,11 @@ export const api = {
     const suffix = qs.toString() ? `?${qs.toString()}` : ''
     return request<CurfewStatsResponse>(`/admin/dorm/curfew-stats${suffix}`)
   },
+  curfewPolicy: () => request<CurfewPolicy>('/admin/dorm/curfew-policy'),
+  updateCurfewPolicy: (body: CurfewPolicy) =>
+    request<CurfewPolicy>('/admin/dorm/curfew-policy', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
 }

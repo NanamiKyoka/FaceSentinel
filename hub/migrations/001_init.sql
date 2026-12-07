@@ -139,7 +139,7 @@ CREATE TABLE IF NOT EXISTS access_logs (
     person_uuid       UUID REFERENCES persons(person_uuid) ON DELETE SET NULL,
     person_name_snap  VARCHAR(128) NOT NULL DEFAULT '',
     direction         VARCHAR(16) NOT NULL DEFAULT 'IN',
-    event_type        VARCHAR(32) NOT NULL CHECK (event_type IN ('PASS', 'SPOOF_BLOCKED', 'STRANGER', 'EXPIRED', 'OUT_OF_SCHEDULE')),
+    event_type        VARCHAR(32) NOT NULL CHECK (event_type IN ('PASS', 'LATE_RETURN', 'SPOOF_BLOCKED', 'STRANGER', 'EXPIRED', 'OUT_OF_SCHEDULE')),
     liveness_status   VARCHAR(32) NOT NULL DEFAULT 'UNKNOWN',
     liveness_score    DOUBLE PRECISION NOT NULL DEFAULT 0.0,
     similarity_score  DOUBLE PRECISION NOT NULL DEFAULT 0.0,
@@ -155,7 +155,7 @@ CREATE INDEX IF NOT EXISTS idx_access_logs_device ON access_logs(device_id, occu
 CREATE TABLE IF NOT EXISTS device_alerts (
     alert_uuid  UUID PRIMARY KEY,
     device_id   UUID NOT NULL REFERENCES devices(device_id) ON DELETE CASCADE,
-    alert_type  VARCHAR(32) NOT NULL CHECK (alert_type IN ('OFFLINE', 'DOOR_TIMEOUT', 'HIGH_TEMP', 'SPOOF_BURST', 'OTA_ROLLBACK')),
+    alert_type  VARCHAR(32) NOT NULL CHECK (alert_type IN ('OFFLINE', 'DOOR_TIMEOUT', 'HIGH_TEMP', 'SPOOF_BURST', 'OTA_ROLLBACK', 'LATE_RETURN')),
     severity    VARCHAR(16) NOT NULL DEFAULT 'WARN' CHECK (severity IN ('INFO', 'WARN', 'CRITICAL')),
     detail_json JSONB NOT NULL DEFAULT '{}'::jsonb,
     resolved    BOOLEAN NOT NULL DEFAULT FALSE,
@@ -194,4 +194,10 @@ CREATE TABLE IF NOT EXISTS admin_users (
     password_hash TEXT NOT NULL,
     role          VARCHAR(32) NOT NULL DEFAULT 'SUPER_ADMIN',
     created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS system_settings (
+    setting_key TEXT PRIMARY KEY,
+    value_json  JSONB NOT NULL DEFAULT '{}'::jsonb,
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );

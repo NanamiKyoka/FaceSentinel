@@ -296,7 +296,7 @@ func (s *AuditService) GetOverview(ctx context.Context) (*OverviewStats, error) 
 		  (SELECT COUNT(*) FROM devices WHERE status = 'ONLINE'),
 		  (SELECT COUNT(*) FROM device_pairing_sessions WHERE status = 'PENDING' AND expires_at > NOW()),
 		  (SELECT COUNT(*) FROM persons WHERE is_deleted = FALSE),
-		  (SELECT COUNT(*) FROM access_logs WHERE event_type = 'PASS' AND occurred_at >= date_trunc('day', NOW())),
+		  (SELECT COUNT(*) FROM access_logs WHERE event_type IN ('PASS', 'LATE_RETURN') AND occurred_at >= date_trunc('day', NOW())),
 		  (SELECT COUNT(*) FROM access_logs WHERE event_type = 'SPOOF_BLOCKED' AND occurred_at >= date_trunc('day', NOW())),
 		  (SELECT COUNT(*) FROM device_alerts WHERE resolved = FALSE),
 		  (SELECT COALESCE(MAX(sync_seq), 0) FROM sync_change_log)

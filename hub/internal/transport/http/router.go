@@ -122,6 +122,8 @@ func NewRouter(
 
 		admin.GET("/dorm/curfew-stats", s.handleDormCurfewStats)
 		admin.GET("/dorm/curfew-stats/export", s.handleDormCurfewExport)
+		admin.GET("/dorm/curfew-policy", s.handleGetCurfewPolicy)
+		admin.PUT("/dorm/curfew-policy", s.handleUpdateCurfewPolicy)
 
 		admin.GET("/groups", s.handleListGroups)
 		admin.POST("/groups", s.handleCreateGroup)
@@ -728,6 +730,29 @@ func (s *Server) handleDormCurfewExport(c *gin.Context) {
 	}
 	c.Header("Content-Disposition", `attachment; filename="dorm_curfew_report.csv"`)
 	c.Data(http.StatusOK, "text/csv; charset=utf-8", csvBytes)
+}
+
+func (s *Server) handleGetCurfewPolicy(c *gin.Context) {
+	p, err := s.audit.GetCurfewPolicy(c.Request.Context())
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"detail": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, p)
+}
+
+func (s *Server) handleUpdateCurfewPolicy(c *gin.Context) {
+	var req service.CurfewPolicy
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"detail": err.Error()})
+		return
+	}
+	p, err := s.audit.UpdateCurfewPolicy(c.Request.Context(), req, s.mqtt)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"detail": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, p)
 }
 
 func (s *Server) handleUpdatePerson(c *gin.Context) {

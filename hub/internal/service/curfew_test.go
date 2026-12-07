@@ -24,3 +24,16 @@ func TestBatchImportNormalizers(t *testing.T) {
 		t.Fatalf("unexpected person_type normalization")
 	}
 }
+
+func TestNormalizeCurfewPolicy(t *testing.T) {
+	p := normalizeCurfewPolicy(CurfewPolicy{
+		Enabled:         true,
+		CurfewTime:      "bad",
+		MorningTime:     "06:15",
+		BlockExit:       true,
+		AbsentThreshold: 99,
+	})
+	if p.CurfewTime != "23:00" || p.MorningTime != "06:15" || p.AbsentThreshold != 2 || !p.BlockExit || !p.Enabled {
+		t.Fatalf("unexpected normalized policy: %+v", p)
+	}
+}

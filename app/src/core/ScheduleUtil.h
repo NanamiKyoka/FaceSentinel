@@ -32,3 +32,41 @@ inline bool isWithinDailySchedule(const QString &scheduleJson, qint64 nowSec)
     }
     return cur >= startTime || cur <= endTime;
 }
+
+inline bool parseHHmmMinutes(const QString &hhmm, int &minutesOut)
+{
+    const QTime t = QTime::fromString(hhmm.trimmed(), QStringLiteral("HH:mm"));
+    if (!t.isValid()) {
+        return false;
+    }
+    minutesOut = t.hour() * 60 + t.minute();
+    return true;
+}
+
+inline int calculateCurfewLateMinutes(const QString &curfewStartHHmm,
+                                      const QString &morningEndHHmm,
+                                      qint64 nowSec)
+{
+    int curfewMin = 0;
+    int morningMin = 0;
+    if (!parseHHmmMinutes(curfewStartHHmm, curfewMin)
+        || !parseHHmmMinutes(morningEndHHmm, morningMin)
+        || curfewMin == morningMin) {
+        return -1;
+    }
+    const QTime cur = QDateTime::fromSecsSinceEpoch(nowSec).time();
+    const int curMin = cur.hour() * 60 + cur.minute();
+    if (curfewMin > morningMin) {
+        if (curMin >= curfewMin) {
+            return curMin - curfewMin;
+        }
+        if (curMin < morningMin) {
+            return (24 * 60 - curfewMin) + curMin;
+        }
+        return -1;
+    }
+    if (curMin >= curfewMin && curMin < morningMin) {
+        return curMin - curfewMin;
+    }
+    return -1;
+}
