@@ -73,7 +73,7 @@ bool FaceEngine::initialize(const QString &modelsDirOverride, int maxCpuThreads)
                 yunetPath.toStdString(),
                 "",
                 cv::Size(320, 320),
-                0.65f,
+                0.52f,
                 0.3f,
                 5000,
                 cv::dnn::DNN_BACKEND_OPENCV,
@@ -262,20 +262,38 @@ FaceEngine::FaceQuality FaceEngine::evaluateFaceQuality(const cv::Mat &frameBgr,
     }
 
     constexpr int kBorderMargin = 2;
-    if (box.x < kBorderMargin || box.y < kBorderMargin
+    const bool boxTouchesBorder = box.x < kBorderMargin || box.y < kBorderMargin
         || (box.x + box.width) > (frameBgr.cols - kBorderMargin)
-        || (box.y + box.height) > (frameBgr.rows - kBorderMargin)) {
+        || (box.y + box.height) > (frameBgr.rows - kBorderMargin);
+
+    bool landmarksInside = false;
+    if (!faceRow.empty() && faceRow.cols >= 14) {
+        constexpr float kLandmarkMargin = 4.0f;
+        landmarksInside = true;
+        for (int idx = 4; idx <= 12; idx += 2) {
+            const float lx = faceRow.at<float>(0, idx);
+            const float ly = faceRow.at<float>(0, idx + 1);
+            if (lx < kLandmarkMargin || ly < kLandmarkMargin
+                || lx > static_cast<float>(frameBgr.cols) - kLandmarkMargin
+                || ly > static_cast<float>(frameBgr.rows) - kLandmarkMargin) {
+                landmarksInside = false;
+                break;
+            }
+        }
+    }
+
+    if (boxTouchesBorder && !landmarksInside) {
         setHint(QStringLiteral("请将完整人脸置于取景框内"));
         return FaceQuality::OutOfBounds;
     }
 
     const float hRatio = static_cast<float>(box.height) / static_cast<float>(std::max(1, frameBgr.rows));
     const float wRatio = static_cast<float>(box.width) / static_cast<float>(std::max(1, frameBgr.cols));
-    if (box.height < 64 || hRatio < 0.09f) {
+    if (box.height < 56 || hRatio < 0.08f) {
         setHint(QStringLiteral("请适当靠近镜头"));
         return FaceQuality::TooSmall;
     }
-    if (hRatio > 0.72f || wRatio > 0.65f) {
+    if (hRatio > 0.80f || wRatio > 0.75f) {
         setHint(QStringLiteral("请适当退后一点"));
         return FaceQuality::TooClose;
     }

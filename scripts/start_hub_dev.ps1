@@ -21,7 +21,14 @@ if (-not $SkipWslInfra -and -not $env:HUB_PG_DSN) {
     $debianIp = ((wsl -d Debian -- hostname -I 2>$null) -join " ").Trim().Split(" ")[0]
 }
 $lanIp = (Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
-    Where-Object { $_.IPAddress -notlike "127.*" -and $_.IPAddress -notlike "169.254.*" -and $_.InterfaceAlias -notlike "*WSL*" -and $_.InterfaceAlias -notlike "*vEthernet*" -and $_.InterfaceAlias -notlike "*VMware*" } |
+    Where-Object {
+        $_.IPAddress -notlike "127.*" -and
+        $_.IPAddress -notlike "169.254.*" -and
+        $_.IPAddress -notlike "198.18.*" -and
+        $_.IPAddress -notlike "198.19.*" -and
+        $_.InterfaceAlias -notmatch "WSL|vEthernet|VMware|VirtualBox|Clash|TUN|TAP|VPN|Radmin|ZeroTier|Tailscale|Loopback"
+    } |
+    Sort-Object @{ Expression = { if ($_.PrefixOrigin -eq "Dhcp") { 0 } else { 1 } } }, InterfaceMetric |
     Select-Object -First 1 -ExpandProperty IPAddress)
 
 if ($debianIp -and $lanIp -and -not $env:HUB_MQTT_PROXY_LISTEN) {

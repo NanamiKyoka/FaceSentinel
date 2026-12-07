@@ -68,6 +68,23 @@ private slots:
 
         QCOMPARE(engine.evaluateFaceQuality(frame, cv::Mat(), cv::Rect(220, 140, 160, 160), &hint),
                  FaceEngine::FaceQuality::Blurry);
+
+        // Box touching top edge should still pass border check when all 5 landmarks are inside frame.
+        cv::Mat textured(480, 640, CV_8UC3, cv::Scalar(100, 100, 100));
+        cv::randu(textured, 40, 220);
+        cv::Mat faceRow(1, 15, CV_32F, cv::Scalar(0));
+        faceRow.at<float>(0, 0) = 180.0f;
+        faceRow.at<float>(0, 1) = 0.0f;
+        faceRow.at<float>(0, 2) = 280.0f;
+        faceRow.at<float>(0, 3) = 340.0f;
+        faceRow.at<float>(0, 4) = 250.0f; faceRow.at<float>(0, 5) = 130.0f;
+        faceRow.at<float>(0, 6) = 390.0f; faceRow.at<float>(0, 7) = 130.0f;
+        faceRow.at<float>(0, 8) = 320.0f; faceRow.at<float>(0, 9) = 200.0f;
+        faceRow.at<float>(0, 10) = 270.0f; faceRow.at<float>(0, 11) = 270.0f;
+        faceRow.at<float>(0, 12) = 370.0f; faceRow.at<float>(0, 13) = 270.0f;
+        faceRow.at<float>(0, 14) = 0.90f;
+        QCOMPARE(engine.evaluateFaceQuality(textured, faceRow, cv::Rect(180, 0, 280, 340), &hint),
+                 FaceEngine::FaceQuality::Ok);
     }
 
     void testModelsInitializationIfPresent()

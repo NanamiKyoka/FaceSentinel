@@ -2,22 +2,22 @@
 set -euo pipefail
 
 OUT_W="${1:-1280}"
-OUT_H="${2:-720}"
+OUT_H="${2:-960}"
 USER_SENSOR_W="${SENSOR_W:-}"
 USER_SENSOR_H="${SENSOR_H:-}"
-SENSOR_W="${USER_SENSOR_W:-1920}"
-SENSOR_H="${USER_SENSOR_H:-1080}"
+SENSOR_W="${USER_SENSOR_W:-3280}"
+SENSOR_H="${USER_SENSOR_H:-2464}"
 
 if [[ -z "${USER_SENSOR_W}" && -z "${USER_SENSOR_H}" ]]; then
-    if [[ "${OUT_W}" == "1920" && "${OUT_H}" == "1080" ]] || [[ "${OUT_W}" == "1280" && "${OUT_H}" == "720" ]]; then
+    if [[ "${OUT_W}" == "1920" && "${OUT_H}" == "1080" ]]; then
         SENSOR_W="1920"
         SENSOR_H="1080"
     elif [[ "${OUT_W}" == "640" && "${OUT_H}" == "480" && -z "${FORCE_FULL_FOV:-}" ]]; then
         SENSOR_W="640"
         SENSOR_H="480"
     else
-        SENSOR_W="1640"
-        SENSOR_H="1232"
+        SENSOR_W="3280"
+        SENSOR_H="2464"
     fi
 fi
 

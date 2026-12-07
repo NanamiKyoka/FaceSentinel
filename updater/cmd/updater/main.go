@@ -563,6 +563,9 @@ func main() {
 
 	u := NewUpdater(baseDir, dataDir, svcName)
 
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer cancel()
+
 	var cfg *DeviceConfig
 	for {
 		var err error
@@ -571,11 +574,12 @@ func main() {
 			break
 		}
 		log.Printf("waiting for device pairing config (%v)...", err)
-		time.Sleep(5 * time.Second)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(5 * time.Second):
+		}
 	}
-
-	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer cancel()
 
 	cmdTopic := fmt.Sprintf("campus/edge/%s/cmd", cfg.DeviceID)
 	opts := pahomqtt.NewClientOptions().
@@ -614,8 +618,15 @@ func main() {
 		})
 
 	client := pahomqtt.NewClient(opts)
-	if tok := client.Connect(); tok.Wait() && tok.Error() != nil {
-		log.Fatalf("mqtt connect failed: %v", tok.Error())
+	tok := client.Connect()
+	select {
+	case <-ctx.Done():
+		client.Disconnect(100)
+		return
+	case <-tok.Done():
+		if tok.Error() != nil {
+			log.Printf("mqtt initial connect warning (retrying in background): %v", tok.Error())
+		}
 	}
 	defer client.Disconnect(250)
 

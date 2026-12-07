@@ -573,20 +573,38 @@ func (s *PersonService) DeletePersonEmbedding(ctx context.Context, personUUID, e
 }
 
 func (s *PersonService) CreateAccessGroup(ctx context.Context, name, scopeType string, defaultSchedule json.RawMessage) (*AccessGroup, error) {
+	scopeType = strings.ToUpper(strings.TrimSpace(scopeType))
 	if scopeType == "" {
 		scopeType = "BUILDING"
 	}
 	if len(defaultSchedule) == 0 {
 		defaultSchedule = json.RawMessage(`{}`)
 	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+
 	var g AccessGroup
-	err := s.pool.QueryRow(ctx,
+	err = tx.QueryRow(ctx,
 		`INSERT INTO access_groups (name, scope_type, default_schedule_json)
 		 VALUES ($1, $2, $3)
 		 RETURNING group_id, name, scope_type, default_schedule_json, created_at`,
 		name, scopeType, defaultSchedule,
 	).Scan(&g.GroupID, &g.Name, &g.ScopeType, &g.DefaultScheduleJSON, &g.CreatedAt)
 	if err != nil {
+		return nil, err
+	}
+	if scopeType == "GLOBAL" {
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO group_devices (group_id, target_type, target_id) VALUES ($1, 'GLOBAL', NULL) ON CONFLICT DO NOTHING`,
+			g.GroupID,
+		); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
 	return &g, nil
