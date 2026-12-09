@@ -9,12 +9,12 @@ Rectangle {
     property string label: ""
     property color tone: Theme.success
 
-    implicitWidth: badgeRow.implicitWidth + 18
+    implicitWidth: badgeRow.implicitWidth + 20
     implicitHeight: 26
     radius: 13
-    color: Qt.rgba(tone.r, tone.g, tone.b, 0.14)
+    color: Qt.rgba(tone.r, tone.g, tone.b, 0.11)
     border.width: 1
-    border.color: Qt.rgba(tone.r, tone.g, tone.b, 0.45)
+    border.color: Qt.rgba(tone.r, tone.g, tone.b, 0.30)
 
     RowLayout {
         id: badgeRow
@@ -32,7 +32,7 @@ Rectangle {
             text: root.label
             color: root.tone
             font.pixelSize: 12
-            font.weight: Font.Medium
+            font.weight: Font.DemiBold
         }
     }
 }

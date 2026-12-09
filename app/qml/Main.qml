@@ -17,15 +17,17 @@ ApplicationWindow {
             ? qsTr("FaceSentinel · 门禁终端 [%1]").arg(AppController.instanceId)
             : qsTr("FaceSentinel · 边缘门禁终端"))
     color: Theme.bgPrimary
+    font.family: "Inter"
 
     RowLayout {
         anchors.fill: parent
-        spacing: 0
+        anchors.margins: 18
+        spacing: 20
 
-        Rectangle {
-            Layout.preferredWidth: 250
+        NeuPanel {
+            Layout.preferredWidth: 256
             Layout.fillHeight: true
-            color: Theme.bgSurface
+            radius: Theme.radiusLg
 
             ColumnLayout {
                 anchors.fill: parent
@@ -35,7 +37,7 @@ ApplicationWindow {
                 Label {
                     text: qsTr("FaceSentinel")
                     color: Theme.textPrimary
-                    font.pixelSize: 20
+                    font.pixelSize: 21
                     font.weight: Font.Bold
                 }
 
@@ -45,6 +47,7 @@ ApplicationWindow {
                         : qsTr("v%1 · 未配对终端").arg(AppController.appVersion)
                     color: AppController.paired ? Theme.accent : Theme.warning
                     font.pixelSize: 12
+                    font.weight: Font.DemiBold
                 }
 
                 Rectangle {
@@ -79,25 +82,23 @@ ApplicationWindow {
                     Layout.fillHeight: true
                 }
 
-                Rectangle {
+                NeuWell {
                     Layout.fillWidth: true
                     implicitHeight: envCol.implicitHeight + Theme.spaceMd
                     radius: Theme.radiusMd
-                    color: Theme.bgElevated
-                    border.width: 1
-                    border.color: Theme.border
 
                     ColumnLayout {
                         id: envCol
                         anchors.fill: parent
-                        anchors.margins: Theme.spaceSm
-                        spacing: 4
+                        anchors.margins: 12
+                        spacing: 5
 
                         Label {
                             Layout.fillWidth: true
                             text: AppController.platformLabel
                             color: Theme.textPrimary
                             font.pixelSize: 11
+                            font.weight: Font.DemiBold
                             elide: Text.ElideRight
                         }
 
@@ -107,18 +108,19 @@ ApplicationWindow {
                                 .arg(AppController.mqttConnected ? qsTr("已连接") : qsTr("断开"))
                             color: AppController.hubOnline ? Theme.success : Theme.warning
                             font.pixelSize: 11
+                            font.weight: Font.Medium
                         }
 
                         Label {
                             text: qsTr("门禁: %1").arg(AppController.doorStatusText)
                             color: AppController.doorAlarmActive
                                 ? Theme.danger
-                                : (AppController.doorUnlocked ? Theme.success : Theme.textSecondary)
+                                : (AppController.doorUnlocked ? Theme.success : Theme.textBody)
                             font.pixelSize: 11
                         }
 
                         Label {
-                            text: qsTr("CPU 温度: %1 · 待传日志: %2")
+                            text: qsTr("CPU 温度: %1 · 待传: %2")
                                 .arg(AppController.boardTempText)
                                 .arg(AppController.pendingOutboxCount)
                             color: Theme.textSecondary
@@ -129,16 +131,9 @@ ApplicationWindow {
             }
         }
 
-        Rectangle {
-            Layout.preferredWidth: 1
-            Layout.fillHeight: true
-            color: Theme.border
-        }
-
         StackLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            Layout.margins: Theme.spaceLg
             currentIndex: window.currentTabIndex
 
             MonitorView {}

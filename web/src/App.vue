@@ -9,6 +9,7 @@ import {
   type AlertItem,
   type BatchImportResult,
   type Building,
+  type CurfewPolicy,
   type CurfewStatsResponse,
   type DeviceItem,
   type EmbeddingItem,
@@ -47,6 +48,11 @@ const alerts = ref<AlertItem[]>([])
 const otaReleases = ref<OtaRelease[]>([])
 const otaTasks = ref<OtaTask[]>([])
 const curfewStats = ref<CurfewStatsResponse | null>(null)
+const curfewPolicyLoaded = ref(false)
+const curfewPolicyFlags = ref({
+  enabled: true,
+  block_exit: false,
+})
 const curfewFilter = ref({
   curfew_time: '23:00',
   morning_time: '05:30',
@@ -132,6 +138,17 @@ let refreshTimer: number | undefined
 
 const unresolvedAlerts = computed(() => alerts.value.filter((a) => !a.resolved))
 const curfewBadgeCount = computed(() => (curfewStats.value ? curfewStats.value.late_count + curfewStats.value.absent_count : 0))
+const currentTabTitle = computed(() => {
+  const titles: Record<TabKey, string> = {
+    overview: '总览与告警面板',
+    curfew: '晚归与连续未归预警',
+    devices: '楼栋与设备配对',
+    persons: '人员统一建档',
+    groups: '权限与时段组',
+    ota: 'OTA 升级中心',
+  }
+  return titles[activeTab.value]
+})
 
 function notify(msg: string) {
   errorMessage.value = ''
@@ -153,7 +170,7 @@ function fmtTime(iso: string | number | null | undefined): string {
 async function loadAll() {
   if (!token.value) return
   try {
-    const [ov, zs, bs, pp, ds, ps, gs, ls, als, rels, tks, cs] = await Promise.all([
+    const [ov, zs, bs, pp, ds, ps, gs, ls, als, rels, tks, cs, cp] = await Promise.all([
       api.overview(),
       api.zones(),
       api.buildings(),
@@ -166,6 +183,7 @@ async function loadAll() {
       api.otaReleases(),
       api.otaTasks(),
       api.curfewStats(curfewFilter.value),
+      api.curfewPolicy(),
     ])
     overview.value = ov
     zones.value = zs
@@ -179,6 +197,14 @@ async function loadAll() {
     otaReleases.value = rels
     otaTasks.value = tks
     curfewStats.value = cs
+    if (!curfewPolicyLoaded.value) {
+      curfewPolicyLoaded.value = true
+      curfewPolicyFlags.value.enabled = cp.enabled
+      curfewPolicyFlags.value.block_exit = cp.block_exit
+      curfewFilter.value.curfew_time = cp.curfew_time
+      curfewFilter.value.morning_time = cp.morning_time
+      curfewFilter.value.absent_days = cp.absent_threshold
+    }
 
     if (!buildingForm.value.zone_id && zs.length > 0) buildingForm.value.zone_id = zs[0].id
     if (!pairForm.value.building_id && bs.length > 0) pairForm.value.building_id = bs[0].id
@@ -326,6 +352,7 @@ function formatAlertDetail(a: AlertItem): string {
   if (a.alert_type === 'HIGH_TEMP' && d.cpu_temp_c !== undefined) return `温度 ${Number(d.cpu_temp_c).toFixed(1)}°C`
   if (a.alert_type === 'DOOR_TIMEOUT' && d.open_seconds !== undefined) return `门开启 ${d.open_seconds} 秒`
   if (a.alert_type === 'SPOOF_BURST' && d.spoof_count !== undefined) return `60秒内拦截 ${d.spoof_count} 次 (${d.latest_type ?? '-'})`
+  if (a.alert_type === 'LATE_RETURN') return `${d.person_name ?? '-'} 晚归 ${d.late_minutes ?? 0} 分钟`
   if (a.alert_type === 'OTA_ROLLBACK') return `${d.artifact_type ?? 'APP'} ${d.to_version ?? ''} · ${d.error_msg ?? '回滚'}`
   if (a.alert_type === 'OFFLINE' && d.reason) return `原因: ${d.reason}`
   const text = JSON.stringify(d)
@@ -558,6 +585,30 @@ async function loadCurfewStats() {
   try {
     curfewStats.value = await api.curfewStats(curfewFilter.value)
     notify('已完成宿舍晚归与连续未归统计分析')
+  } catch (err) {
+    notifyError(err)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function saveCurfewPolicy() {
+  busy.value = true
+  try {
+    const saved: CurfewPolicy = await api.updateCurfewPolicy({
+      enabled: curfewPolicyFlags.value.enabled,
+      curfew_time: curfewFilter.value.curfew_time,
+      morning_time: curfewFilter.value.morning_time,
+      block_exit: curfewPolicyFlags.value.block_exit,
+      absent_threshold: curfewFilter.value.absent_days,
+    })
+    curfewPolicyFlags.value.enabled = saved.enabled
+    curfewPolicyFlags.value.block_exit = saved.block_exit
+    curfewFilter.value.curfew_time = saved.curfew_time
+    curfewFilter.value.morning_time = saved.morning_time
+    curfewFilter.value.absent_days = saved.absent_threshold
+    curfewStats.value = await api.curfewStats(curfewFilter.value)
+    notify(`全校宵禁策略已保存并下发边缘门禁 (${saved.curfew_time} ~ ${saved.morning_time})`)
   } catch (err) {
     notifyError(err)
   } finally {
@@ -812,8 +863,12 @@ onUnmounted(() => {
 <template>
   <div v-if="!token" class="login-shell">
     <main class="card login-card">
-      <h1>FaceSentinel 管理中心</h1>
-      <p style="color: var(--muted); font-size: 0.9rem; margin-top: 0">
+      <div class="login-pill">
+        <span class="nav-dot" style="background: var(--primary)"></span>
+        <span>FaceSentinel Cloud Hub</span>
+      </div>
+      <h1 style="margin-top: 0; margin-bottom: 0.35rem; font-size: 1.45rem">FaceSentinel 管理中心</h1>
+      <p style="color: var(--muted); font-size: 0.9rem; margin-top: 0; margin-bottom: 1.25rem">
         校园宿舍人脸门禁云端后台 · 默认账号 admin / facesentinel123
       </p>
       <form @submit.prevent="handleLogin" method="post">
@@ -866,36 +921,38 @@ onUnmounted(() => {
 
   <div v-else class="layout">
     <aside class="sidebar">
-      <div style="margin-bottom: 0.5rem">
-        <div style="font-size: 1.15rem; font-weight: 700">FaceSentinel Hub</div>
-        <div style="font-size: 0.8rem; color: var(--muted)">校园宿舍门禁管理中心</div>
+      <div class="brand-header">
+        <div class="brand-title">FaceSentinel Hub</div>
+        <div class="brand-subtitle">校园宿舍门禁管理中心</div>
       </div>
 
-      <button type="button" class="nav-btn" :class="{ active: activeTab === 'overview' }" @click="activeTab = 'overview'">
-        <span>总览与告警</span>
-        <span v-if="unresolvedAlerts.length" class="badge badge-err">{{ unresolvedAlerts.length }}</span>
-      </button>
-      <button type="button" class="nav-btn" :class="{ active: activeTab === 'curfew' }" @click="activeTab = 'curfew'">
-        <span>晚归与未归预警</span>
-        <span v-if="curfewBadgeCount" class="badge badge-warn">{{ curfewBadgeCount }}</span>
-      </button>
-      <button type="button" class="nav-btn" :class="{ active: activeTab === 'devices' }" @click="activeTab = 'devices'">
-        <span>楼栋与设备</span>
-        <span v-if="pendingPairings.length" class="badge badge-warn">{{ pendingPairings.length }}</span>
-      </button>
-      <button type="button" class="nav-btn" :class="{ active: activeTab === 'persons' }" @click="activeTab = 'persons'">
-        <span>人员统一建档</span>
-        <span class="badge">{{ persons.length }}</span>
-      </button>
-      <button type="button" class="nav-btn" :class="{ active: activeTab === 'groups' }" @click="activeTab = 'groups'">
-        <span>权限与时段组</span>
-        <span class="badge">{{ groups.length }}</span>
-      </button>
-      <button type="button" class="nav-btn" :class="{ active: activeTab === 'ota' }" @click="activeTab = 'ota'">
-        <span>OTA 升级中心</span>
-      </button>
+      <nav class="sidebar-nav" aria-label="主导航">
+        <button type="button" class="nav-btn" :class="{ active: activeTab === 'overview' }" :aria-current="activeTab === 'overview' ? 'page' : undefined" @click="activeTab = 'overview'">
+          <span class="nav-btn-label"><span class="nav-dot" aria-hidden="true"></span><span>总览与告警</span></span>
+          <span v-if="unresolvedAlerts.length" class="badge badge-err">{{ unresolvedAlerts.length }}</span>
+        </button>
+        <button type="button" class="nav-btn" :class="{ active: activeTab === 'curfew' }" :aria-current="activeTab === 'curfew' ? 'page' : undefined" @click="activeTab = 'curfew'">
+          <span class="nav-btn-label"><span class="nav-dot" aria-hidden="true"></span><span>晚归与未归预警</span></span>
+          <span v-if="curfewBadgeCount" class="badge badge-warn">{{ curfewBadgeCount }}</span>
+        </button>
+        <button type="button" class="nav-btn" :class="{ active: activeTab === 'devices' }" :aria-current="activeTab === 'devices' ? 'page' : undefined" @click="activeTab = 'devices'">
+          <span class="nav-btn-label"><span class="nav-dot" aria-hidden="true"></span><span>楼栋与设备</span></span>
+          <span v-if="pendingPairings.length" class="badge badge-warn">{{ pendingPairings.length }}</span>
+        </button>
+        <button type="button" class="nav-btn" :class="{ active: activeTab === 'persons' }" :aria-current="activeTab === 'persons' ? 'page' : undefined" @click="activeTab = 'persons'">
+          <span class="nav-btn-label"><span class="nav-dot" aria-hidden="true"></span><span>人员统一建档</span></span>
+          <span class="badge">{{ persons.length }}</span>
+        </button>
+        <button type="button" class="nav-btn" :class="{ active: activeTab === 'groups' }" :aria-current="activeTab === 'groups' ? 'page' : undefined" @click="activeTab = 'groups'">
+          <span class="nav-btn-label"><span class="nav-dot" aria-hidden="true"></span><span>权限与时段组</span></span>
+          <span class="badge">{{ groups.length }}</span>
+        </button>
+        <button type="button" class="nav-btn" :class="{ active: activeTab === 'ota' }" :aria-current="activeTab === 'ota' ? 'page' : undefined" @click="activeTab = 'ota'">
+          <span class="nav-btn-label"><span class="nav-dot" aria-hidden="true"></span><span>OTA 升级中心</span></span>
+        </button>
+      </nav>
 
-      <div style="margin-top: auto; display: flex; flex-direction: column; gap: 0.5rem">
+      <div class="sidebar-actions">
         <button type="button" class="btn" @click="loadAll">刷新数据</button>
         <button type="button" class="btn" @click="openChangePassword">修改密码</button>
         <button type="button" class="btn" @click="handleLogout">退出登录</button>
@@ -903,29 +960,43 @@ onUnmounted(() => {
     </aside>
 
     <main class="main">
-      <div role="status" aria-live="polite" class="sr-status">
+      <header class="panel-header" style="margin-bottom: 0.15rem">
+        <h1 style="margin: 0; font-size: 1.35rem; font-weight: 700">{{ currentTabTitle }}</h1>
+        <span class="status-pill" style="font-size: 0.78rem; font-weight: 600; color: var(--primary)">
+          <span class="nav-dot" style="background: var(--primary)" aria-hidden="true"></span>
+          <span>中心在线</span>
+        </span>
+      </header>
+
+      <div v-if="statusMessage || errorMessage" role="status" aria-live="polite" class="sr-status">
         <span v-if="statusMessage" style="color: var(--success)">{{ statusMessage }}</span>
         <span v-if="errorMessage" style="color: var(--danger)">{{ errorMessage }}</span>
       </div>
 
       <!-- Tab 1: Overview & Logs & Alerts -->
       <section v-if="activeTab === 'overview'">
-        <div v-if="overview" class="grid-cards">
-          <div class="card">
-            <div style="color: var(--muted); font-size: 0.85rem">在线门禁设备</div>
-            <div style="font-size: 1.75rem; font-weight: 700">{{ overview.online_devices }} / {{ overview.total_devices }}</div>
+        <div v-if="overview" class="card" style="margin-bottom: 1.15rem">
+          <div class="panel-header">
+            <h2 class="panel-title">全校门禁运行指标</h2>
+            <span class="badge">sync_seq #{{ overview.latest_sync_seq }}</span>
           </div>
-          <div class="card">
-            <div style="color: var(--muted); font-size: 0.85rem">统一底库人员</div>
-            <div style="font-size: 1.75rem; font-weight: 700">{{ overview.total_persons }}</div>
-          </div>
-          <div class="card">
-            <div style="color: var(--muted); font-size: 0.85rem">今日通行 / 假体拦截</div>
-            <div style="font-size: 1.75rem; font-weight: 700">{{ overview.today_pass_count }} / {{ overview.today_spoof_count }}</div>
-          </div>
-          <div class="card">
-            <div style="color: var(--muted); font-size: 0.85rem">同步游标 (sync_seq)</div>
-            <div style="font-size: 1.75rem; font-weight: 700">{{ overview.latest_sync_seq }}</div>
+          <div class="grid-cards">
+            <div class="kpi-well">
+              <div class="kpi-label">在线门禁设备</div>
+              <div class="kpi-value">{{ overview.online_devices }} / {{ overview.total_devices }}</div>
+            </div>
+            <div class="kpi-well">
+              <div class="kpi-label">统一底库人员</div>
+              <div class="kpi-value">{{ overview.total_persons }}</div>
+            </div>
+            <div class="kpi-well">
+              <div class="kpi-label">今日通行 / 假体拦截</div>
+              <div class="kpi-value">{{ overview.today_pass_count }} / {{ overview.today_spoof_count }}</div>
+            </div>
+            <div class="kpi-well">
+              <div class="kpi-label">同步游标 (sync_seq)</div>
+              <div class="kpi-value">{{ overview.latest_sync_seq }}</div>
+            </div>
           </div>
         </div>
 
@@ -980,6 +1051,7 @@ onUnmounted(() => {
               <select v-model="logFilter.event_type" aria-label="按事件筛选">
                 <option value="">全部事件</option>
                 <option value="PASS">放行 (PASS)</option>
+                <option value="LATE_RETURN">晚归放行 (LATE_RETURN)</option>
                 <option value="SPOOF_BLOCKED">假体拦截 (SPOOF_BLOCKED)</option>
                 <option value="STRANGER">陌生人 (STRANGER)</option>
                 <option value="EXPIRED">授权过期 (EXPIRED)</option>
@@ -1016,7 +1088,7 @@ onUnmounted(() => {
                   <td data-label="人员">{{ l.person_name }}</td>
                   <td data-label="方向">{{ l.direction }}</td>
                   <td data-label="事件">
-                    <span class="badge" :class="l.event_type === 'PASS' ? 'badge-ok' : 'badge-err'">{{ l.event_type }}</span>
+                    <span class="badge" :class="l.event_type === 'PASS' ? 'badge-ok' : (l.event_type === 'LATE_RETURN' ? 'badge-warn' : 'badge-err')">{{ l.event_type }}</span>
                   </td>
                   <td data-label="活体 / 相似度">{{ l.liveness_status }} ({{ l.liveness_score.toFixed(2) }} / {{ l.similarity_score.toFixed(2) }})</td>
                   <td data-label="抓拍">
@@ -1062,26 +1134,43 @@ onUnmounted(() => {
               </select>
             </div>
             <button type="submit" class="btn btn-primary" :disabled="busy">立即统计分析</button>
+            <button type="button" class="btn" :disabled="busy" @click="saveCurfewPolicy">保存并下发边缘端</button>
             <button type="button" class="btn" @click="exportCurfew">导出预警 CSV</button>
+          </div>
+          <div style="display: flex; flex-wrap: wrap; gap: 1.25rem; margin-top: 0.75rem; font-size: 0.88rem">
+            <label style="display: flex; gap: 0.4rem; align-items: center">
+              <input v-model="curfewPolicyFlags.enabled" type="checkbox" />
+              <span>启用端侧实时晚归识别与主动告警</span>
+            </label>
+            <label style="display: flex; gap: 0.4rem; align-items: center">
+              <input v-model="curfewPolicyFlags.block_exit" type="checkbox" />
+              <span>宵禁时段禁止学生刷脸外出 (OUT)</span>
+            </label>
           </div>
         </form>
 
-        <div v-if="curfewStats" class="grid-cards">
-          <div class="card">
-            <div style="color: var(--muted); font-size: 0.85rem">在校生样本数</div>
-            <div style="font-size: 1.75rem; font-weight: 700">{{ curfewStats.analyzed_students }}</div>
+        <div v-if="curfewStats" class="card" style="margin-bottom: 1.15rem">
+          <div class="panel-header">
+            <h2 class="panel-title">归寝态势总览</h2>
+            <span class="badge">样本 {{ curfewStats.analyzed_students }} 人</span>
           </div>
-          <div class="card">
-            <div style="color: var(--muted); font-size: 0.85rem">当前外出未归（最后刷脸为 OUT）</div>
-            <div style="font-size: 1.75rem; font-weight: 700; color: var(--warning)">{{ curfewStats.outside_now_count }}</div>
-          </div>
-          <div class="card">
-            <div style="color: var(--muted); font-size: 0.85rem">近 {{ curfewStats.lookback_days }} 天晚归人次</div>
-            <div style="font-size: 1.75rem; font-weight: 700; color: var(--warning)">{{ curfewStats.late_count }}</div>
-          </div>
-          <div class="card">
-            <div style="color: var(--muted); font-size: 0.85rem">连续未归预警（≥{{ curfewStats.absent_threshold }} 天）</div>
-            <div style="font-size: 1.75rem; font-weight: 700; color: var(--danger)">{{ curfewStats.absent_count }}</div>
+          <div class="grid-cards">
+            <div class="kpi-well">
+              <div class="kpi-label">在校生样本数</div>
+              <div class="kpi-value">{{ curfewStats.analyzed_students }}</div>
+            </div>
+            <div class="kpi-well">
+              <div class="kpi-label">当前外出未归（最后刷脸为 OUT）</div>
+              <div class="kpi-value" style="color: var(--warning)">{{ curfewStats.outside_now_count }}</div>
+            </div>
+            <div class="kpi-well">
+              <div class="kpi-label">近 {{ curfewStats.lookback_days }} 天晚归人次</div>
+              <div class="kpi-value" style="color: var(--warning)">{{ curfewStats.late_count }}</div>
+            </div>
+            <div class="kpi-well">
+              <div class="kpi-label">连续未归预警（≥{{ curfewStats.absent_threshold }} 天）</div>
+              <div class="kpi-value" style="color: var(--danger)">{{ curfewStats.absent_count }}</div>
+            </div>
           </div>
         </div>
 
@@ -1160,12 +1249,15 @@ onUnmounted(() => {
 
       <!-- Tab 2: Zones, Buildings, Devices & Pairing -->
       <section v-if="activeTab === 'devices'">
-        <div v-if="pendingPairings.length > 0" class="card" style="margin-bottom: 1rem; border-color: var(--warning)">
-          <h2 style="margin-top: 0; font-size: 1.05rem; color: var(--warning)">待认领门禁设备 ({{ pendingPairings.length }})</h2>
-          <div style="display: flex; flex-wrap: wrap; gap: 0.75rem">
-            <div v-for="p in pendingPairings" :key="p.hw_uid" class="card" style="min-width: 260px">
+        <div v-if="pendingPairings.length > 0" class="card" style="margin-bottom: 1.15rem">
+          <div class="panel-header">
+            <h2 class="panel-title" style="color: var(--warning)">待认领门禁设备 ({{ pendingPairings.length }})</h2>
+            <span class="badge badge-warn">待审批</span>
+          </div>
+          <div style="display: flex; flex-wrap: wrap; gap: 0.85rem">
+            <div v-for="p in pendingPairings" :key="p.hw_uid" class="flat-subcard" style="min-width: 260px">
               <div style="font-size: 1.5rem; font-weight: 700; letter-spacing: 3px; color: var(--warning)">{{ p.pairing_code }}</div>
-              <div style="font-size: 0.8rem; color: var(--muted); margin: 0.25rem 0">hw_uid: {{ p.hw_uid }} · IP: {{ p.ip_address }}</div>
+              <div style="font-size: 0.8rem; color: var(--muted); margin: 0.25rem 0 0.65rem">hw_uid: {{ p.hw_uid }} · IP: {{ p.ip_address }}</div>
               <button type="button" class="btn btn-primary" @click="openApprovePairing(p)">审批并绑定楼栋</button>
             </div>
           </div>
@@ -1799,7 +1891,7 @@ onUnmounted(() => {
       <button type="submit" class="btn btn-primary" :disabled="busy || !newEmbeddingPhoto">提取并追加特征</button>
     </form>
     <div style="display: flex; flex-direction: column; gap: 0.5rem; max-height: 220px; overflow: auto; margin-bottom: 1rem">
-      <div v-for="e in activeEmbeddings" :key="e.embedding_uuid" class="card" style="padding: 0.65rem; display: flex; justify-content: space-between; align-items: center; gap: 0.5rem">
+      <div v-for="e in activeEmbeddings" :key="e.embedding_uuid" class="flat-subcard" style="padding: 0.72rem 0.9rem; display: flex; justify-content: space-between; align-items: center; gap: 0.5rem">
         <div style="font-size: 0.82rem">
           <div>{{ e.model_version }} ({{ e.dim }}维) · 质量分 {{ e.quality_score.toFixed(2) }}</div>
           <div style="color: var(--muted)">{{ fmtTime(e.created_at) }}</div>

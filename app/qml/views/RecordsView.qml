@@ -8,15 +8,12 @@ Item {
 
     RowLayout {
         anchors.fill: parent
-        spacing: Theme.spaceMd
+        spacing: 20
 
-        Rectangle {
+        NeuPanel {
             Layout.fillWidth: true
             Layout.fillHeight: true
             radius: Theme.radiusLg
-            color: Theme.bgSurface
-            border.width: 1
-            border.color: Theme.border
 
             ColumnLayout {
                 anchors.fill: parent
@@ -30,14 +27,14 @@ Item {
                         text: qsTr("已同步本门授权底库 (%1)").arg(AppController.personCount)
                         color: Theme.textPrimary
                         font.pixelSize: 16
-                        font.weight: Font.DemiBold
+                        font.weight: Font.Bold
                     }
 
                     Item {
                         Layout.fillWidth: true
                     }
 
-                    Button {
+                    NeuButton {
                         text: qsTr("拉取同步")
                         enabled: AppController.paired
                         onClicked: AppController.syncNow()
@@ -48,18 +45,15 @@ Item {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     clip: true
-                    spacing: 8
+                    spacing: 10
                     model: AppController.personsList
 
-                    delegate: Rectangle {
+                    delegate: NeuWell {
                         id: personDelegate
                         required property var modelData
                         width: ListView.view.width
-                        height: 54
+                        height: 60
                         radius: Theme.radiusMd
-                        color: Theme.bgElevated
-                        border.width: 1
-                        border.color: Theme.border
 
                         RowLayout {
                             anchors.fill: parent
@@ -74,7 +68,7 @@ Item {
                                     text: personDelegate.modelData.name
                                     color: Theme.textPrimary
                                     font.pixelSize: 14
-                                    font.weight: Font.Medium
+                                    font.weight: Font.DemiBold
                                 }
 
                                 Label {
@@ -97,13 +91,10 @@ Item {
             }
         }
 
-        Rectangle {
+        NeuPanel {
             Layout.fillWidth: true
             Layout.fillHeight: true
             radius: Theme.radiusLg
-            color: Theme.bgSurface
-            border.width: 1
-            border.color: Theme.border
 
             ColumnLayout {
                 anchors.fill: parent
@@ -117,13 +108,14 @@ Item {
                         text: qsTr("本地通行 Outbox 队列 (待传 %1)").arg(AppController.pendingOutboxCount)
                         color: Theme.textPrimary
                         font.pixelSize: 16
-                        font.weight: Font.DemiBold
+                        font.weight: Font.Bold
                     }
 
                     Item { Layout.fillWidth: true }
 
-                    Button {
+                    NeuButton {
                         text: qsTr("立即补传")
+                        primary: AppController.paired && AppController.pendingOutboxCount > 0
                         enabled: AppController.paired && AppController.pendingOutboxCount > 0
                         onClicked: AppController.flushOutboxNow()
                     }
@@ -133,18 +125,15 @@ Item {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     clip: true
-                    spacing: 8
+                    spacing: 10
                     model: AppController.recentLogs
 
-                    delegate: Rectangle {
+                    delegate: NeuWell {
                         id: logDelegate
                         required property var modelData
                         width: ListView.view.width
-                        height: 58
+                        height: 62
                         radius: Theme.radiusMd
-                        color: Theme.bgElevated
-                        border.width: 1
-                        border.color: Theme.border
 
                         RowLayout {
                             anchors.fill: parent
@@ -159,7 +148,7 @@ Item {
                                     text: qsTr("%1 · %2").arg(logDelegate.modelData.personName).arg(logDelegate.modelData.eventType)
                                     color: Theme.textPrimary
                                     font.pixelSize: 14
-                                    font.weight: Font.Medium
+                                    font.weight: Font.DemiBold
                                 }
 
                                 Label {
