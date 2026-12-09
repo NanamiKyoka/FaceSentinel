@@ -51,6 +51,11 @@ signals:
     void directoryUpdated();
     void outboxFlushed();
     void remoteOpenDoorRequested(int durationMs, const QString &reason);
+    void remoteLockDoorRequested();
+    void remoteExitButtonRequested();
+    void remoteSimulateDoorOpenRequested(bool open);
+    void remoteSetDirectionRequested(const QString &direction);
+    void remoteScreenControlRequested(bool sleep);
     void remoteConfigUpdateRequested(const QJsonObject &params);
 
 private slots:

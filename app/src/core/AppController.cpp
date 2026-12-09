@@ -63,7 +63,21 @@ AppController::AppController(QObject *parent)
     });
     connect(&m_sync, &EdgeSyncManager::directoryUpdated, this, &AppController::refreshDashboard);
     connect(&m_sync, &EdgeSyncManager::outboxFlushed, this, &AppController::refreshDashboard);
-    connect(&m_sync, &EdgeSyncManager::remoteOpenDoorRequested, &m_door, &DoorController::unlockDoor);
+    connect(&m_sync, &EdgeSyncManager::remoteOpenDoorRequested, this, [this](int durationMs, const QString &reason) {
+        wakeScreen();
+        m_door.unlockDoor(durationMs, reason);
+    });
+    connect(&m_sync, &EdgeSyncManager::remoteLockDoorRequested, this, &AppController::lockDoorNow);
+    connect(&m_sync, &EdgeSyncManager::remoteExitButtonRequested, this, &AppController::triggerExitButton);
+    connect(&m_sync, &EdgeSyncManager::remoteSimulateDoorOpenRequested, this, &AppController::simulateDoorOpen);
+    connect(&m_sync, &EdgeSyncManager::remoteSetDirectionRequested, this, &AppController::setActiveDirection);
+    connect(&m_sync, &EdgeSyncManager::remoteScreenControlRequested, this, [this](bool sleep) {
+        if (sleep) {
+            sleepScreenNow();
+        } else {
+            wakeScreen();
+        }
+    });
     connect(&m_sync, &EdgeSyncManager::remoteConfigUpdateRequested, this, [this](const QJsonObject &params) {
         if (params.contains(QStringLiteral("direction"))) {
             const QString dir = params.value(QStringLiteral("direction")).toString().trimmed().toUpper();
@@ -86,6 +100,12 @@ AppController::AppController(QObject *parent)
         }
         if (params.contains(QStringLiteral("cooldown_sec"))) {
             setCooldownSec(params.value(QStringLiteral("cooldown_sec")).toInt(m_cooldownSec));
+        }
+        if (params.contains(QStringLiteral("smart_sleep_enabled"))) {
+            setSmartSleepEnabled(params.value(QStringLiteral("smart_sleep_enabled")).toBool(m_smartSleepEnabled));
+        }
+        if (params.contains(QStringLiteral("screen_off_delay_sec"))) {
+            setScreenOffDelaySec(params.value(QStringLiteral("screen_off_delay_sec")).toInt(m_screenOffDelaySec));
         }
         if (params.contains(QStringLiteral("door_open_timeout_sec"))) {
             m_doorOpenTimeoutSec = std::clamp(params.value(QStringLiteral("door_open_timeout_sec")).toInt(m_doorOpenTimeoutSec), 3, 120);
@@ -733,6 +753,16 @@ void AppController::toggleCamera()
     }
 }
 
+void AppController::setCameraRunning(bool running)
+{
+    wakeScreen();
+    if (running && !m_camera.isRunning()) {
+        m_camera.start();
+    } else if (!running && m_camera.isRunning()) {
+        m_camera.stop();
+    }
+}
+
 void AppController::wakeScreen()
 {
     m_camera.wakeFromSleep();
@@ -814,7 +844,14 @@ void AppController::triggerExitButton()
 
 void AppController::remoteTestUnlock()
 {
-    m_door.unlockDoor(3000, QStringLiteral("本机管理员调试开锁"));
+    wakeScreen();
+    m_door.unlockDoor(3000, QStringLiteral("远程/调试开锁"));
+}
+
+void AppController::lockDoorNow()
+{
+    wakeScreen();
+    m_door.lockDoor();
 }
 
 void AppController::onCameraAnalysisReady(bool faceFound,

@@ -96,43 +96,44 @@ func NewRouter(
 	admin := v1.Group("/admin")
 	admin.Use(s.adminAuthMiddleware())
 	{
+		admin.GET("/me", s.handleAdminMe)
 		admin.POST("/change-password", s.handleChangePassword)
 		admin.GET("/overview", s.handleOverview)
 		admin.GET("/zones", s.handleListZones)
-		admin.POST("/zones", s.handleCreateZone)
+		admin.POST("/zones", s.requireSuperAdmin(), s.handleCreateZone)
 		admin.GET("/buildings", s.handleListBuildings)
-		admin.POST("/buildings", s.handleCreateBuilding)
+		admin.POST("/buildings", s.requireSuperAdmin(), s.handleCreateBuilding)
 
 		admin.GET("/devices", s.handleListDevices)
-		admin.PATCH("/devices/:device_id", s.handleUpdateDevice)
-		admin.DELETE("/devices/:device_id", s.handleDeleteDevice)
-		admin.GET("/devices/pairing", s.handleListPendingPairings)
-		admin.POST("/devices/pair/approve", s.handleApprovePairing)
+		admin.PATCH("/devices/:device_id", s.requireSuperAdmin(), s.handleUpdateDevice)
+		admin.DELETE("/devices/:device_id", s.requireSuperAdmin(), s.handleDeleteDevice)
+		admin.GET("/devices/pairing", s.requireSuperAdmin(), s.handleListPendingPairings)
+		admin.POST("/devices/pair/approve", s.requireSuperAdmin(), s.handleApprovePairing)
 		admin.POST("/devices/:device_id/command", s.handleDeviceCommand)
 
 		admin.GET("/persons", s.handleListPersons)
-		admin.POST("/persons/enroll", s.handleEnrollPerson)
-		admin.POST("/persons/batch-import", s.handleBatchImportPersons)
-		admin.PUT("/persons/:person_uuid", s.handleUpdatePerson)
-		admin.DELETE("/persons/:person_uuid", s.handleDeletePerson)
+		admin.POST("/persons/enroll", s.requireSuperAdmin(), s.handleEnrollPerson)
+		admin.POST("/persons/batch-import", s.requireSuperAdmin(), s.handleBatchImportPersons)
+		admin.PUT("/persons/:person_uuid", s.requireSuperAdmin(), s.handleUpdatePerson)
+		admin.DELETE("/persons/:person_uuid", s.requireSuperAdmin(), s.handleDeletePerson)
 		admin.GET("/persons/:person_uuid/photo", s.handlePersonPhoto)
-		admin.GET("/persons/:person_uuid/embeddings", s.handleListPersonEmbeddings)
-		admin.POST("/persons/:person_uuid/embeddings", s.handleAddPersonEmbedding)
-		admin.DELETE("/persons/:person_uuid/embeddings/:embedding_uuid", s.handleDeletePersonEmbedding)
+		admin.GET("/persons/:person_uuid/embeddings", s.requireSuperAdmin(), s.handleListPersonEmbeddings)
+		admin.POST("/persons/:person_uuid/embeddings", s.requireSuperAdmin(), s.handleAddPersonEmbedding)
+		admin.DELETE("/persons/:person_uuid/embeddings/:embedding_uuid", s.requireSuperAdmin(), s.handleDeletePersonEmbedding)
 
 		admin.GET("/dorm/curfew-stats", s.handleDormCurfewStats)
 		admin.GET("/dorm/curfew-stats/export", s.handleDormCurfewExport)
 		admin.GET("/dorm/curfew-policy", s.handleGetCurfewPolicy)
-		admin.PUT("/dorm/curfew-policy", s.handleUpdateCurfewPolicy)
+		admin.PUT("/dorm/curfew-policy", s.requireSuperAdmin(), s.handleUpdateCurfewPolicy)
 
-		admin.GET("/groups", s.handleListGroups)
-		admin.POST("/groups", s.handleCreateGroup)
-		admin.DELETE("/groups/:group_id", s.handleDeleteGroup)
-		admin.GET("/groups/:group_id/details", s.handleGroupDetails)
-		admin.POST("/groups/:group_id/targets", s.handleBindGroupTarget)
-		admin.DELETE("/groups/:group_id/targets/:target_id", s.handleUnbindGroupTarget)
-		admin.POST("/groups/:group_id/members", s.handleAddGroupMember)
-		admin.DELETE("/groups/:group_id/members/:person_uuid", s.handleRemoveGroupMember)
+		admin.GET("/groups", s.requireSuperAdmin(), s.handleListGroups)
+		admin.POST("/groups", s.requireSuperAdmin(), s.handleCreateGroup)
+		admin.DELETE("/groups/:group_id", s.requireSuperAdmin(), s.handleDeleteGroup)
+		admin.GET("/groups/:group_id/details", s.requireSuperAdmin(), s.handleGroupDetails)
+		admin.POST("/groups/:group_id/targets", s.requireSuperAdmin(), s.handleBindGroupTarget)
+		admin.DELETE("/groups/:group_id/targets/:target_id", s.requireSuperAdmin(), s.handleUnbindGroupTarget)
+		admin.POST("/groups/:group_id/members", s.requireSuperAdmin(), s.handleAddGroupMember)
+		admin.DELETE("/groups/:group_id/members/:person_uuid", s.requireSuperAdmin(), s.handleRemoveGroupMember)
 
 		admin.GET("/logs", s.handleListLogs)
 		admin.GET("/logs/export", s.handleExportLogs)
@@ -140,10 +141,14 @@ func NewRouter(
 		admin.POST("/alerts/:alert_uuid/resolve", s.handleResolveAlert)
 		admin.GET("/snapshots/*filepath", s.handleAdminSnapshot)
 
-		admin.GET("/ota/releases", s.handleListOtaReleases)
-		admin.POST("/ota/releases", s.handleCreateOtaRelease)
-		admin.POST("/ota/releases/:release_id/rollout", s.handleRolloutOta)
-		admin.GET("/ota/tasks", s.handleListOtaTasks)
+		admin.GET("/ota/releases", s.requireSuperAdmin(), s.handleListOtaReleases)
+		admin.POST("/ota/releases", s.requireSuperAdmin(), s.handleCreateOtaRelease)
+		admin.POST("/ota/releases/:release_id/rollout", s.requireSuperAdmin(), s.handleRolloutOta)
+		admin.GET("/ota/tasks", s.requireSuperAdmin(), s.handleListOtaTasks)
+
+		admin.GET("/users", s.requireSuperAdmin(), s.handleListUsers)
+		admin.POST("/users", s.requireSuperAdmin(), s.handleCreateUser)
+		admin.DELETE("/users/:user_id", s.requireSuperAdmin(), s.handleDeleteUser)
 	}
 
 	if distFS, err := webui.DistFS(); err == nil {
@@ -253,6 +258,17 @@ func (s *Server) handleHealth(c *gin.Context) {
 	})
 }
 
+func (s *Server) requireSuperAdmin() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		claims, ok := c.MustGet("adminClaims").(*service.AdminClaims)
+		if !ok || claims == nil || claims.Role != "SUPER_ADMIN" {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"detail": "权限不足：仅管理员可执行此操作"})
+			return
+		}
+		c.Next()
+	}
+}
+
 func (s *Server) handleAdminLogin(c *gin.Context) {
 	var req struct {
 		Username string `json:"username" binding:"required"`
@@ -262,12 +278,71 @@ func (s *Server) handleAdminLogin(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"detail": err.Error()})
 		return
 	}
-	token, err := s.auth.Login(c.Request.Context(), req.Username, req.Password)
+	token, role, err := s.auth.LoginWithRole(c.Request.Context(), req.Username, req.Password)
 	if err != nil {
 		c.JSON(http.StatusUnauthorized, gin.H{"detail": "invalid credentials"})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"access_token": token, "token_type": "Bearer"})
+	c.JSON(http.StatusOK, gin.H{
+		"access_token": token,
+		"token_type":   "Bearer",
+		"username":     req.Username,
+		"role":         role,
+	})
+}
+
+func (s *Server) handleAdminMe(c *gin.Context) {
+	claims, ok := c.MustGet("adminClaims").(*service.AdminClaims)
+	if !ok || claims == nil {
+		c.JSON(http.StatusUnauthorized, gin.H{"detail": "invalid admin session"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"user_id":  claims.UserID,
+		"username": claims.Username,
+		"role":     claims.Role,
+	})
+}
+
+func (s *Server) handleListUsers(c *gin.Context) {
+	list, err := s.auth.ListUsers(c.Request.Context())
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"detail": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, list)
+}
+
+func (s *Server) handleCreateUser(c *gin.Context) {
+	var req struct {
+		Username string `json:"username" binding:"required"`
+		Password string `json:"password" binding:"required"`
+		Role     string `json:"role" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"detail": err.Error()})
+		return
+	}
+	u, err := s.auth.CreateUser(c.Request.Context(), strings.TrimSpace(req.Username), req.Password, strings.TrimSpace(req.Role))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"detail": err.Error()})
+		return
+	}
+	c.JSON(http.StatusCreated, u)
+}
+
+func (s *Server) handleDeleteUser(c *gin.Context) {
+	claims, _ := c.MustGet("adminClaims").(*service.AdminClaims)
+	uid, err := uuid.Parse(c.Param("user_id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"detail": "invalid user_id"})
+		return
+	}
+	if err := s.auth.DeleteUser(c.Request.Context(), uid, claims.UserID); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"detail": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"deleted": uid})
 }
 
 func (s *Server) handleChangePassword(c *gin.Context) {
@@ -393,6 +468,7 @@ func (s *Server) handleListPendingPairings(c *gin.Context) {
 }
 
 func (s *Server) handleDeviceCommand(c *gin.Context) {
+	claims, _ := c.MustGet("adminClaims").(*service.AdminClaims)
 	devID, err := uuid.Parse(c.Param("device_id"))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"detail": "invalid device_id"})
@@ -406,6 +482,22 @@ func (s *Server) handleDeviceCommand(c *gin.Context) {
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"detail": err.Error()})
 		return
+	}
+	if claims == nil || claims.Role != "SUPER_ADMIN" {
+		switch req.Action {
+		case "OPEN_DOOR", "LOCK_DOOR", "TRIGGER_EXIT_BUTTON", "SET_DIRECTION", "SLEEP_SCREEN", "WAKE_SCREEN":
+		default:
+			c.JSON(http.StatusForbidden, gin.H{"detail": "权限不足：门卫仅可执行开门、锁门、通道切换与熄屏控制"})
+			return
+		}
+	}
+	if req.Params == nil {
+		req.Params = map[string]any{}
+	}
+	if claims != nil && claims.Username != "" {
+		if _, exists := req.Params["operator"]; !exists {
+			req.Params["operator"] = claims.Username
+		}
 	}
 	err = s.device.SendCommand(c.Request.Context(), devID, req.Action, req.Params, req.TTLSec)
 	if errors.Is(err, pgx.ErrNoRows) {

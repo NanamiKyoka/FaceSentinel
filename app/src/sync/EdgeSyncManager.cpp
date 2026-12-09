@@ -522,6 +522,26 @@ void EdgeSyncManager::handleCommandPayload(const QJsonObject &obj)
         const QString op = params.value(QStringLiteral("operator")).toString(QStringLiteral("中心远程"));
         emit remoteOpenDoorRequested(durationMs, QStringLiteral("远程开门 (%1)").arg(op));
         sendAck(QStringLiteral("OK"), QStringLiteral("door unlocked"));
+    } else if (action == QStringLiteral("LOCK_DOOR")) {
+        emit remoteLockDoorRequested();
+        sendAck(QStringLiteral("OK"), QStringLiteral("door locked"));
+    } else if (action == QStringLiteral("TRIGGER_EXIT_BUTTON")) {
+        emit remoteExitButtonRequested();
+        sendAck(QStringLiteral("OK"), QStringLiteral("exit triggered"));
+    } else if (action == QStringLiteral("SIMULATE_DOOR_OPEN")) {
+        const bool open = params.value(QStringLiteral("open")).toBool(true);
+        emit remoteSimulateDoorOpenRequested(open);
+        sendAck(QStringLiteral("OK"), open ? QStringLiteral("door opened") : QStringLiteral("door closed"));
+    } else if (action == QStringLiteral("SET_DIRECTION")) {
+        const QString dir = params.value(QStringLiteral("direction")).toString(QStringLiteral("IN")).trimmed().toUpper();
+        emit remoteSetDirectionRequested(dir);
+        sendAck(QStringLiteral("OK"), QStringLiteral("direction updated"));
+    } else if (action == QStringLiteral("SLEEP_SCREEN")) {
+        emit remoteScreenControlRequested(true);
+        sendAck(QStringLiteral("OK"), QStringLiteral("screen sleep"));
+    } else if (action == QStringLiteral("WAKE_SCREEN")) {
+        emit remoteScreenControlRequested(false);
+        sendAck(QStringLiteral("OK"), QStringLiteral("screen wake"));
     } else if (action == QStringLiteral("FORCE_RESYNC")) {
         syncNow();
         sendAck(QStringLiteral("OK"), QStringLiteral("sync triggered"));

@@ -1,4 +1,5 @@
 #include "WebServer.h"
+#include "EdgeWebPage.h"
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -17,12 +18,16 @@
 #include "storage/DatabaseManager.h"
 
 #include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QDateTime>
 #include <QEventLoop>
 #include <QHostAddress>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMessageAuthenticationCode>
 #include <QMetaObject>
+#include <QUuid>
 #include <QWebSocket>
 #include <QWebSocketServer>
 
@@ -66,6 +71,8 @@ WebServer::WebServer(DatabaseManager *database,
 {
     m_httpPort = static_cast<quint16>(envPort("FACESENTINEL_PORT", 8000));
     m_wsPort = static_cast<quint16>(envPort("FACESENTINEL_WS_PORT", 8001));
+    const QByteArray envSecret = qgetenv("FACESENTINEL_WEB_SECRET");
+    m_authSecret = envSecret.isEmpty() ? QUuid::createUuid().toByteArray(QUuid::WithoutBraces) : envSecret;
 }
 
 WebServer::~WebServer()
@@ -207,15 +214,121 @@ QString WebServer::resolveWebDirectory() const
     return QString();
 }
 
+QByteArray WebServer::signToken(const QString &username, const QString &role) const
+{
+    QJsonObject claims;
+    claims[QStringLiteral("u")] = username;
+    claims[QStringLiteral("r")] = role;
+    claims[QStringLiteral("exp")] = QDateTime::currentSecsSinceEpoch() + 86400;
+    const QByteArray payload = QJsonDocument(claims).toJson(QJsonDocument::Compact)
+                                   .toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals);
+    const QByteArray sig = QMessageAuthenticationCode::hash(payload, m_authSecret, QCryptographicHash::Sha256)
+                               .toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals);
+    return payload + "." + sig;
+}
+
+bool WebServer::verifyAuth(const QString &authHeader,
+                           const QString &queryToken,
+                           bool requireAdmin,
+                           QString *outUser,
+                           QString *outRole,
+                           int *outStatus,
+                           QString *outErr) const
+{
+    QString token;
+    if (authHeader.startsWith(QStringLiteral("Bearer "), Qt::CaseInsensitive)) {
+        token = authHeader.mid(7).trimmed();
+    } else if (!queryToken.trimmed().isEmpty()) {
+        token = queryToken.trimmed();
+    }
+    const QList<QByteArray> parts = token.toUtf8().split('.');
+    if (parts.size() != 2 || parts[0].isEmpty() || parts[1].isEmpty()) {
+        if (outStatus) *outStatus = 401;
+        if (outErr) *outErr = QStringLiteral("未登录或凭证缺失");
+        return false;
+    }
+    const QByteArray expectedSig = QMessageAuthenticationCode::hash(parts[0], m_authSecret, QCryptographicHash::Sha256)
+                                       .toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals);
+    if (parts[1] != expectedSig) {
+        if (outStatus) *outStatus = 401;
+        if (outErr) *outErr = QStringLiteral("登录凭证无效");
+        return false;
+    }
+    const QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromBase64(parts[0], QByteArray::Base64UrlEncoding));
+    if (!doc.isObject()) {
+        if (outStatus) *outStatus = 401;
+        if (outErr) *outErr = QStringLiteral("凭证解析失败");
+        return false;
+    }
+    const QJsonObject obj = doc.object();
+    const qint64 exp = obj.value(QStringLiteral("exp")).toInteger(0);
+    if (exp <= QDateTime::currentSecsSinceEpoch()) {
+        if (outStatus) *outStatus = 401;
+        if (outErr) *outErr = QStringLiteral("登录已过期，请重新登录");
+        return false;
+    }
+    const QString user = obj.value(QStringLiteral("u")).toString();
+    const QString role = obj.value(QStringLiteral("r")).toString();
+    if (requireAdmin && role != QStringLiteral("ADMIN")) {
+        if (outStatus) *outStatus = 403;
+        if (outErr) *outErr = QStringLiteral("权限不足：仅管理员可执行此操作");
+        return false;
+    }
+    if (outUser) *outUser = user;
+    if (outRole) *outRole = role;
+    return true;
+}
+
 void WebServer::setupRoutes()
 {
     m_http->Get("/", [](const httplib::Request &, httplib::Response &res) {
         res.status = 200;
-        res.set_content(
-            "<!doctype html><html><body><h3>FaceSentinel Edge Diagnostics</h3>"
-            "<p>Central management has moved to FaceSentinel Hub.</p>"
-            "<p>Endpoints: /api/health, /api/stats, /api/snapshot.jpg, /api/stream</p></body></html>",
-            "text/html; charset=utf-8");
+        res.set_content(edgeWebHtml(), "text/html; charset=utf-8");
+    });
+
+    m_http->Post("/api/auth/login", [this](const httplib::Request &req, httplib::Response &res) {
+        const QJsonObject body = QJsonDocument::fromJson(QByteArray::fromStdString(req.body)).object();
+        const QString username = body.value(QStringLiteral("username")).toString().trimmed();
+        const QString password = body.value(QStringLiteral("password")).toString();
+        const QString adminPass = qEnvironmentVariable("FACESENTINEL_WEB_ADMIN_PASS", QStringLiteral("facesentinel123"));
+        const QString guardPass = qEnvironmentVariable("FACESENTINEL_WEB_GUARD_PASS", QStringLiteral("guard123"));
+
+        QString role;
+        if (username == QStringLiteral("admin") && password == adminPass) {
+            role = QStringLiteral("ADMIN");
+        } else if (username == QStringLiteral("guard") && password == guardPass) {
+            role = QStringLiteral("GUARD");
+        } else {
+            res.status = 401;
+            res.set_content("{\"detail\":\"账号或密码错误\"}", "application/json; charset=utf-8");
+            return;
+        }
+
+        QJsonObject out;
+        out[QStringLiteral("token")] = QString::fromUtf8(signToken(username, role));
+        out[QStringLiteral("username")] = username;
+        out[QStringLiteral("role")] = role;
+        res.set_content(jsonBytes(out).constData(), jsonBytes(out).size(), "application/json; charset=utf-8");
+    });
+
+    m_http->Get("/api/auth/me", [this](const httplib::Request &req, httplib::Response &res) {
+        QString user, role, err;
+        int status = 401;
+        const QString auth = QString::fromStdString(req.get_header_value("Authorization"));
+        const QString qtok = req.has_param("token") ? QString::fromStdString(req.get_param_value("token")) : QString();
+        if (!verifyAuth(auth, qtok, false, &user, &role, &status, &err)) {
+            res.status = status;
+            QJsonObject e;
+            e[QStringLiteral("detail")] = err;
+            const QByteArray b = jsonBytes(e);
+            res.set_content(b.constData(), b.size(), "application/json; charset=utf-8");
+            return;
+        }
+        QJsonObject out;
+        out[QStringLiteral("username")] = user;
+        out[QStringLiteral("role")] = role;
+        const QByteArray b = jsonBytes(out);
+        res.set_content(b.constData(), b.size(), "application/json; charset=utf-8");
     });
 
     m_http->Get("/api/health", [this](const httplib::Request &, httplib::Response &res) {
@@ -271,6 +384,11 @@ void WebServer::setupRoutes()
                 obj[QStringLiteral("last_sync_seq")] = m_database->lastSyncSeq();
                 obj[QStringLiteral("device_direction")] = m_controllerObject->property("deviceDirection").toString();
                 obj[QStringLiteral("active_direction")] = m_controllerObject->property("activeDirection").toString();
+                obj[QStringLiteral("can_switch_direction")] = m_controllerObject->property("canSwitchDirection").toBool();
+                obj[QStringLiteral("camera_active")] = m_camera ? m_camera->isRunning() : false;
+                obj[QStringLiteral("screen_off")] = m_controllerObject->property("screenOff").toBool();
+                obj[QStringLiteral("smart_sleep_enabled")] = m_controllerObject->property("smartSleepEnabled").toBool();
+                obj[QStringLiteral("screen_off_delay_sec")] = m_controllerObject->property("screenOffDelaySec").toInt();
                 obj[QStringLiteral("face_count")] = m_controllerObject->property("faceCount").toInt();
                 obj[QStringLiteral("inference_mode")] = m_controllerObject->property("inferenceMode").toString();
                 obj[QStringLiteral("live_liveness_status")] = m_controllerObject->property("liveLivenessStatus").toString();
@@ -278,10 +396,23 @@ void WebServer::setupRoutes()
                 obj[QStringLiteral("live_liveness_text")] = m_controllerObject->property("liveLivenessText").toString();
                 obj[QStringLiteral("live_liveness_score")] = m_controllerObject->property("liveLivenessScore").toDouble();
                 obj[QStringLiteral("live_matched_name")] = m_controllerObject->property("liveMatchedName").toString();
+                obj[QStringLiteral("live_similarity")] = m_controllerObject->property("liveSimilarity").toDouble();
                 obj[QStringLiteral("door_unlocked")] = m_controllerObject->property("doorUnlocked").toBool();
+                obj[QStringLiteral("door_open")] = m_controllerObject->property("doorOpen").toBool();
+                obj[QStringLiteral("door_alarm_active")] = m_controllerObject->property("doorAlarmActive").toBool();
+                obj[QStringLiteral("door_status_text")] = m_controllerObject->property("doorStatusText").toString();
                 obj[QStringLiteral("liveness_threshold")] = m_controllerObject->property("livenessThreshold").toDouble();
                 obj[QStringLiteral("match_threshold")] = m_controllerObject->property("matchThreshold").toDouble();
                 obj[QStringLiteral("cooldown_sec")] = m_controllerObject->property("cooldownSec").toInt();
+                obj[QStringLiteral("inference_fps_limit")] = m_controllerObject->property("inferenceFpsLimit").toInt();
+                obj[QStringLiteral("cpu_thread_limit")] = m_controllerObject->property("cpuThreadLimit").toInt();
+                obj[QStringLiteral("paired")] = m_controllerObject->property("paired").toBool();
+                obj[QStringLiteral("hub_online")] = m_controllerObject->property("hubOnline").toBool();
+                obj[QStringLiteral("device_code")] = m_controllerObject->property("deviceCode").toString();
+                obj[QStringLiteral("pairing_code")] = m_controllerObject->property("pairingCode").toString();
+                obj[QStringLiteral("sync_status_text")] = m_controllerObject->property("syncStatusText").toString();
+                obj[QStringLiteral("hub_url")] = m_controllerObject->property("hubUrl").toString();
+                obj[QStringLiteral("mqtt_broker")] = m_controllerObject->property("mqttBroker").toString();
                 obj[QStringLiteral("curfew_enabled")] = m_controllerObject->property("curfewEnabled").toBool();
                 obj[QStringLiteral("curfew_start")] = m_controllerObject->property("curfewStart").toString();
                 obj[QStringLiteral("curfew_end")] = m_controllerObject->property("curfewEnd").toString();
@@ -409,5 +540,180 @@ void WebServer::setupRoutes()
             },
             Qt::BlockingQueuedConnection);
         res.set_content(body.constData(), body.size(), "application/json; charset=utf-8");
+    });
+
+    auto handleControl = [this](const httplib::Request &req, httplib::Response &res, bool requireAdmin, auto &&fn) {
+        if (m_stopping.load()) {
+            res.status = 503;
+            return;
+        }
+        QString user, role, err;
+        int status = 401;
+        const QString auth = QString::fromStdString(req.get_header_value("Authorization"));
+        if (!verifyAuth(auth, QString(), requireAdmin, &user, &role, &status, &err)) {
+            res.status = status;
+            QJsonObject e;
+            e[QStringLiteral("detail")] = err;
+            const QByteArray b = jsonBytes(e);
+            res.set_content(b.constData(), b.size(), "application/json; charset=utf-8");
+            return;
+        }
+        const QJsonObject payload = QJsonDocument::fromJson(QByteArray::fromStdString(req.body)).object();
+        QByteArray outBytes;
+        QMetaObject::invokeMethod(
+            m_controllerObject,
+            [&]() {
+                QJsonObject reply = fn(payload, user, role);
+                outBytes = jsonBytes(reply);
+            },
+            Qt::BlockingQueuedConnection);
+        res.set_content(outBytes.constData(), outBytes.size(), "application/json; charset=utf-8");
+    };
+
+    m_http->Post("/api/control/unlock", [this, handleControl](const httplib::Request &req, httplib::Response &res) {
+        handleControl(req, res, false, [this](const QJsonObject &, const QString &user, const QString &) {
+            QMetaObject::invokeMethod(m_controllerObject, "remoteTestUnlock", Qt::DirectConnection);
+            QJsonObject o;
+            o[QStringLiteral("ok")] = true;
+            o[QStringLiteral("message")] = QStringLiteral("门禁已临时开锁 (%1)").arg(user);
+            return o;
+        });
+    });
+
+    m_http->Post("/api/control/lock", [this, handleControl](const httplib::Request &req, httplib::Response &res) {
+        handleControl(req, res, false, [this](const QJsonObject &, const QString &user, const QString &) {
+            QMetaObject::invokeMethod(m_controllerObject, "lockDoorNow", Qt::DirectConnection);
+            QJsonObject o;
+            o[QStringLiteral("ok")] = true;
+            o[QStringLiteral("message")] = QStringLiteral("门禁已立即上锁 (%1)").arg(user);
+            return o;
+        });
+    });
+
+    m_http->Post("/api/control/exit-button", [this, handleControl](const httplib::Request &req, httplib::Response &res) {
+        handleControl(req, res, false, [this](const QJsonObject &, const QString &, const QString &) {
+            QMetaObject::invokeMethod(m_controllerObject, "triggerExitButton", Qt::DirectConnection);
+            QJsonObject o;
+            o[QStringLiteral("ok")] = true;
+            o[QStringLiteral("message")] = QStringLiteral("已触发室内出门按钮");
+            return o;
+        });
+    });
+
+    m_http->Post("/api/control/direction", [this, handleControl](const httplib::Request &req, httplib::Response &res) {
+        handleControl(req, res, false, [this](const QJsonObject &p, const QString &, const QString &) {
+            const QString dir = p.value(QStringLiteral("direction")).toString(QStringLiteral("IN")).trimmed().toUpper();
+            QMetaObject::invokeMethod(m_controllerObject, "wakeScreen", Qt::DirectConnection);
+            m_controllerObject->setProperty("activeDirection", dir == QStringLiteral("OUT") ? QStringLiteral("OUT") : QStringLiteral("IN"));
+            QJsonObject o;
+            o[QStringLiteral("ok")] = true;
+            o[QStringLiteral("message")] = QStringLiteral("通道方向已切换为 %1").arg(m_controllerObject->property("activeDirection").toString());
+            return o;
+        });
+    });
+
+    m_http->Post("/api/control/screen", [this, handleControl](const httplib::Request &req, httplib::Response &res) {
+        handleControl(req, res, false, [this](const QJsonObject &p, const QString &, const QString &) {
+            const bool sleep = p.value(QStringLiteral("sleep")).toBool(false);
+            QMetaObject::invokeMethod(m_controllerObject, sleep ? "sleepScreenNow" : "wakeScreen", Qt::DirectConnection);
+            QJsonObject o;
+            o[QStringLiteral("ok")] = true;
+            o[QStringLiteral("message")] = sleep ? QStringLiteral("屏幕已熄屏待机") : QStringLiteral("屏幕已唤醒");
+            return o;
+        });
+    });
+
+    m_http->Post("/api/control/door-sensor", [this, handleControl](const httplib::Request &req, httplib::Response &res) {
+        handleControl(req, res, true, [this](const QJsonObject &p, const QString &, const QString &) {
+            const bool open = p.value(QStringLiteral("open")).toBool(true);
+            QMetaObject::invokeMethod(m_controllerObject, "simulateDoorOpen", Qt::DirectConnection, Q_ARG(bool, open));
+            QJsonObject o;
+            o[QStringLiteral("ok")] = true;
+            o[QStringLiteral("message")] = open ? QStringLiteral("已模拟门磁打开") : QStringLiteral("已模拟门磁闭合");
+            return o;
+        });
+    });
+
+    m_http->Post("/api/control/camera", [this, handleControl](const httplib::Request &req, httplib::Response &res) {
+        handleControl(req, res, true, [this](const QJsonObject &p, const QString &, const QString &) {
+            const bool running = p.value(QStringLiteral("running")).toBool(true);
+            QMetaObject::invokeMethod(m_controllerObject, "setCameraRunning", Qt::DirectConnection, Q_ARG(bool, running));
+            QJsonObject o;
+            o[QStringLiteral("ok")] = true;
+            o[QStringLiteral("message")] = running ? QStringLiteral("摄像头已启动") : QStringLiteral("摄像头已暂停");
+            return o;
+        });
+    });
+
+    m_http->Post("/api/control/reload-models", [this, handleControl](const httplib::Request &req, httplib::Response &res) {
+        handleControl(req, res, true, [this](const QJsonObject &, const QString &, const QString &) {
+            QMetaObject::invokeMethod(m_controllerObject, "reloadModels", Qt::DirectConnection);
+            QJsonObject o;
+            o[QStringLiteral("ok")] = true;
+            o[QStringLiteral("message")] = QStringLiteral("ONNX 模型已重载");
+            return o;
+        });
+    });
+
+    m_http->Post("/api/control/config", [this, handleControl](const httplib::Request &req, httplib::Response &res) {
+        handleControl(req, res, true, [this](const QJsonObject &p, const QString &, const QString &) {
+            if (p.contains(QStringLiteral("liveness_threshold"))) {
+                m_controllerObject->setProperty("livenessThreshold", p.value(QStringLiteral("liveness_threshold")).toDouble());
+            }
+            if (p.contains(QStringLiteral("match_threshold"))) {
+                m_controllerObject->setProperty("matchThreshold", p.value(QStringLiteral("match_threshold")).toDouble());
+            }
+            if (p.contains(QStringLiteral("cooldown_sec"))) {
+                m_controllerObject->setProperty("cooldownSec", p.value(QStringLiteral("cooldown_sec")).toInt());
+            }
+            if (p.contains(QStringLiteral("inference_fps_limit"))) {
+                m_controllerObject->setProperty("inferenceFpsLimit", p.value(QStringLiteral("inference_fps_limit")).toInt());
+            }
+            if (p.contains(QStringLiteral("cpu_thread_limit"))) {
+                m_controllerObject->setProperty("cpuThreadLimit", p.value(QStringLiteral("cpu_thread_limit")).toInt());
+            }
+            if (p.contains(QStringLiteral("smart_sleep_enabled"))) {
+                m_controllerObject->setProperty("smartSleepEnabled", p.value(QStringLiteral("smart_sleep_enabled")).toBool());
+            }
+            if (p.contains(QStringLiteral("screen_off_delay_sec"))) {
+                m_controllerObject->setProperty("screenOffDelaySec", p.value(QStringLiteral("screen_off_delay_sec")).toInt());
+            }
+            QJsonObject o;
+            o[QStringLiteral("ok")] = true;
+            o[QStringLiteral("message")] = QStringLiteral("算法与熄屏参数已保存");
+            return o;
+        });
+    });
+
+    m_http->Post("/api/control/hub", [this, handleControl](const httplib::Request &req, httplib::Response &res) {
+        handleControl(req, res, true, [this](const QJsonObject &p, const QString &, const QString &) {
+            const QString action = p.value(QStringLiteral("action")).toString();
+            QString msg = QStringLiteral("已执行");
+            if (action == QStringLiteral("save")) {
+                if (p.contains(QStringLiteral("hub_url"))) {
+                    m_controllerObject->setProperty("hubUrl", p.value(QStringLiteral("hub_url")).toString());
+                }
+                if (p.contains(QStringLiteral("mqtt_broker"))) {
+                    m_controllerObject->setProperty("mqttBroker", p.value(QStringLiteral("mqtt_broker")).toString());
+                }
+                msg = QStringLiteral("中心地址已保存并重连");
+            } else if (action == QStringLiteral("pair")) {
+                QMetaObject::invokeMethod(m_controllerObject, "requestPairing", Qt::DirectConnection);
+                msg = QStringLiteral("已重新申请配对码");
+            } else if (action == QStringLiteral("sync")) {
+                QMetaObject::invokeMethod(m_controllerObject, "syncNow", Qt::DirectConnection);
+                msg = QStringLiteral("已触发增量同步");
+            } else if (action == QStringLiteral("flush")) {
+                QMetaObject::invokeMethod(m_controllerObject, "flushOutboxNow", Qt::DirectConnection);
+                msg = QStringLiteral("已触发日志补传");
+            } else if (action == QStringLiteral("unpair")) {
+                QMetaObject::invokeMethod(m_controllerObject, "unpairAndReset", Qt::DirectConnection);
+                msg = QStringLiteral("已解绑并清空本地底库");
+            }
+            QJsonObject o;
+            o[QStringLiteral("ok")] = true;
+            o[QStringLiteral("message")] = msg;
+            return o;
+        });
     });
 }

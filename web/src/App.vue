@@ -19,12 +19,35 @@ import {
   type OverviewStats,
   type PendingPairing,
   type PersonItem,
+  type UserItem,
   type Zone,
 } from './api'
 
 type TabKey = 'overview' | 'curfew' | 'devices' | 'persons' | 'groups' | 'ota'
 
+function decodeJwtClaims(tok: string): { username: string; role: string } {
+  try {
+    const part = tok.split('.')[1]
+    if (!part) return { username: '', role: '' }
+    const b64 = part.replace(/-/g, '+').replace(/_/g, '/')
+    const jsonStr = decodeURIComponent(
+      atob(b64)
+        .split('')
+        .map((c) => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2))
+        .join(''),
+    )
+    const obj = JSON.parse(jsonStr)
+    return { username: obj.username || '', role: obj.role || '' }
+  } catch {
+    return { username: '', role: '' }
+  }
+}
+
 const token = ref(getToken())
+const initialClaims = decodeJwtClaims(token.value)
+const currentUsername = ref(initialClaims.username)
+const currentRole = ref(initialClaims.role || 'SUPER_ADMIN')
+const isAdmin = computed(() => currentRole.value === 'SUPER_ADMIN')
 const activeTab = ref<TabKey>('overview')
 const statusMessage = ref('')
 const errorMessage = ref('')
@@ -47,6 +70,12 @@ const logs = ref<AccessLogItem[]>([])
 const alerts = ref<AlertItem[]>([])
 const otaReleases = ref<OtaRelease[]>([])
 const otaTasks = ref<OtaTask[]>([])
+const adminUsers = ref<UserItem[]>([])
+const newUserForm = ref<{ username: string; password: string; role: 'GUARD' | 'SUPER_ADMIN' }>({
+  username: '',
+  password: '',
+  role: 'GUARD',
+})
 const curfewStats = ref<CurfewStatsResponse | null>(null)
 const curfewPolicyLoaded = ref(false)
 const curfewPolicyFlags = ref({
@@ -170,21 +199,34 @@ function fmtTime(iso: string | number | null | undefined): string {
 async function loadAll() {
   if (!token.value) return
   try {
-    const [ov, zs, bs, pp, ds, ps, gs, ls, als, rels, tks, cs, cp] = await Promise.all([
+    const me = await api.me()
+    currentUsername.value = me.username
+    currentRole.value = me.role
+    const admin = me.role === 'SUPER_ADMIN'
+    if (!admin && (activeTab.value === 'persons' || activeTab.value === 'groups' || activeTab.value === 'ota')) {
+      activeTab.value = 'overview'
+    }
+
+    const [ov, zs, bs, ds, ps, ls, als, cs, cp] = await Promise.all([
       api.overview(),
       api.zones(),
       api.buildings(),
-      api.pendingPairings(),
       api.devices(),
       api.persons(personFilter.value),
-      api.groups(),
       api.logs(logFilter.value),
       api.alerts(),
-      api.otaReleases(),
-      api.otaTasks(),
       api.curfewStats(curfewFilter.value),
       api.curfewPolicy(),
     ])
+    const [pp, gs, rels, tks, us] = admin
+      ? await Promise.all([
+          api.pendingPairings(),
+          api.groups(),
+          api.otaReleases(),
+          api.otaTasks(),
+          api.users(),
+        ])
+      : [[], [], [], [], []]
     overview.value = ov
     zones.value = zs
     buildings.value = bs
@@ -196,6 +238,7 @@ async function loadAll() {
     alerts.value = als
     otaReleases.value = rels
     otaTasks.value = tks
+    adminUsers.value = us
     curfewStats.value = cs
     if (!curfewPolicyLoaded.value) {
       curfewPolicyLoaded.value = true
@@ -241,8 +284,12 @@ async function handleLogin() {
     const res = await api.login(loginUsername.value.trim(), loginPassword.value)
     setToken(res.access_token)
     token.value = res.access_token
+    const claims = decodeJwtClaims(res.access_token)
+    currentUsername.value = res.username || claims.username
+    currentRole.value = res.role || claims.role || 'SUPER_ADMIN'
+    activeTab.value = 'overview'
     loginPassword.value = ''
-    notify('登录成功')
+    notify(`登录成功 (${currentRole.value === 'SUPER_ADMIN' ? '管理员' : '门卫'})`)
     await loadAll()
   } catch (err) {
     notifyError(err)
@@ -254,6 +301,8 @@ async function handleLogin() {
 function handleLogout() {
   setToken('')
   token.value = ''
+  currentUsername.value = ''
+  currentRole.value = 'SUPER_ADMIN'
 }
 
 function openChangePassword() {
@@ -335,11 +384,46 @@ async function submitApprovePairing() {
   }
 }
 
-async function sendDeviceCmd(deviceId: string, action: string) {
+async function sendDeviceCmd(deviceId: string, action: string, extraParams: Record<string, unknown> = {}) {
   busy.value = true
   try {
-    await api.sendCommand(deviceId, action, action === 'OPEN_DOOR' ? { duration_ms: 3000, operator: 'web_admin' } : {})
+    const params = action === 'OPEN_DOOR'
+      ? { duration_ms: 3000, operator: currentUsername.value || 'web', ...extraParams }
+      : { operator: currentUsername.value || 'web', ...extraParams }
+    await api.sendCommand(deviceId, action, params)
     notify(`指令 ${action} 已通过 MQTT 下发`)
+  } catch (err) {
+    notifyError(err)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function submitCreateUser() {
+  busy.value = true
+  try {
+    await api.createUser({
+      username: newUserForm.value.username.trim(),
+      password: newUserForm.value.password,
+      role: newUserForm.value.role,
+    })
+    newUserForm.value = { username: '', password: '', role: 'GUARD' }
+    notify('账号已创建')
+    await loadAll()
+  } catch (err) {
+    notifyError(err)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function removeUser(u: UserItem) {
+  if (!window.confirm(`确认删除账号 ${u.username}？`)) return
+  busy.value = true
+  try {
+    await api.deleteUser(u.id)
+    notify(`账号 ${u.username} 已删除`)
+    await loadAll()
   } catch (err) {
     notifyError(err)
   } finally {
@@ -869,11 +953,11 @@ onUnmounted(() => {
       </div>
       <h1 style="margin-top: 0; margin-bottom: 0.35rem; font-size: 1.45rem">FaceSentinel 管理中心</h1>
       <p style="color: var(--muted); font-size: 0.9rem; margin-top: 0; margin-bottom: 1.25rem">
-        校园宿舍人脸门禁云端后台 · 默认账号 admin / facesentinel123
+        管理员: admin / facesentinel123 · 门卫: guard / guard123
       </p>
       <form @submit.prevent="handleLogin" method="post">
         <div class="field">
-          <label for="login-username">管理员账号</label>
+          <label for="login-username">账号</label>
           <input
             id="login-username"
             v-model="loginUsername"
@@ -936,18 +1020,18 @@ onUnmounted(() => {
           <span v-if="curfewBadgeCount" class="badge badge-warn">{{ curfewBadgeCount }}</span>
         </button>
         <button type="button" class="nav-btn" :class="{ active: activeTab === 'devices' }" :aria-current="activeTab === 'devices' ? 'page' : undefined" @click="activeTab = 'devices'">
-          <span class="nav-btn-label"><span class="nav-dot" aria-hidden="true"></span><span>楼栋与设备</span></span>
-          <span v-if="pendingPairings.length" class="badge badge-warn">{{ pendingPairings.length }}</span>
+          <span class="nav-btn-label"><span class="nav-dot" aria-hidden="true"></span><span>{{ isAdmin ? '楼栋与设备' : '门禁远程控制' }}</span></span>
+          <span v-if="isAdmin && pendingPairings.length" class="badge badge-warn">{{ pendingPairings.length }}</span>
         </button>
-        <button type="button" class="nav-btn" :class="{ active: activeTab === 'persons' }" :aria-current="activeTab === 'persons' ? 'page' : undefined" @click="activeTab = 'persons'">
+        <button v-if="isAdmin" type="button" class="nav-btn" :class="{ active: activeTab === 'persons' }" :aria-current="activeTab === 'persons' ? 'page' : undefined" @click="activeTab = 'persons'">
           <span class="nav-btn-label"><span class="nav-dot" aria-hidden="true"></span><span>人员统一建档</span></span>
           <span class="badge">{{ persons.length }}</span>
         </button>
-        <button type="button" class="nav-btn" :class="{ active: activeTab === 'groups' }" :aria-current="activeTab === 'groups' ? 'page' : undefined" @click="activeTab = 'groups'">
+        <button v-if="isAdmin" type="button" class="nav-btn" :class="{ active: activeTab === 'groups' }" :aria-current="activeTab === 'groups' ? 'page' : undefined" @click="activeTab = 'groups'">
           <span class="nav-btn-label"><span class="nav-dot" aria-hidden="true"></span><span>权限与时段组</span></span>
           <span class="badge">{{ groups.length }}</span>
         </button>
-        <button type="button" class="nav-btn" :class="{ active: activeTab === 'ota' }" :aria-current="activeTab === 'ota' ? 'page' : undefined" @click="activeTab = 'ota'">
+        <button v-if="isAdmin" type="button" class="nav-btn" :class="{ active: activeTab === 'ota' }" :aria-current="activeTab === 'ota' ? 'page' : undefined" @click="activeTab = 'ota'">
           <span class="nav-btn-label"><span class="nav-dot" aria-hidden="true"></span><span>OTA 升级中心</span></span>
         </button>
       </nav>
@@ -963,8 +1047,8 @@ onUnmounted(() => {
       <header class="panel-header" style="margin-bottom: 0.15rem">
         <h1 style="margin: 0; font-size: 1.35rem; font-weight: 700">{{ currentTabTitle }}</h1>
         <span class="status-pill" style="font-size: 0.78rem; font-weight: 600; color: var(--primary)">
-          <span class="nav-dot" style="background: var(--primary)" aria-hidden="true"></span>
-          <span>中心在线</span>
+          <span class="nav-dot" :style="{ background: isAdmin ? 'var(--primary)' : 'var(--success)' }" aria-hidden="true"></span>
+          <span>{{ currentUsername || 'user' }} · {{ isAdmin ? '管理员 (全部权限)' : '门卫 (执勤控制)' }}</span>
         </span>
       </header>
 
@@ -1134,7 +1218,7 @@ onUnmounted(() => {
               </select>
             </div>
             <button type="submit" class="btn btn-primary" :disabled="busy">立即统计分析</button>
-            <button type="button" class="btn" :disabled="busy" @click="saveCurfewPolicy">保存并下发边缘端</button>
+            <button v-if="isAdmin" type="button" class="btn" :disabled="busy" @click="saveCurfewPolicy">保存并下发边缘端</button>
             <button type="button" class="btn" @click="exportCurfew">导出预警 CSV</button>
           </div>
           <div style="display: flex; flex-wrap: wrap; gap: 1.25rem; margin-top: 0.75rem; font-size: 0.88rem">
@@ -1249,7 +1333,7 @@ onUnmounted(() => {
 
       <!-- Tab 2: Zones, Buildings, Devices & Pairing -->
       <section v-if="activeTab === 'devices'">
-        <div v-if="pendingPairings.length > 0" class="card" style="margin-bottom: 1.15rem">
+        <div v-if="isAdmin && pendingPairings.length > 0" class="card" style="margin-bottom: 1.15rem">
           <div class="panel-header">
             <h2 class="panel-title" style="color: var(--warning)">待认领门禁设备 ({{ pendingPairings.length }})</h2>
             <span class="badge badge-warn">待审批</span>
@@ -1263,7 +1347,7 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <div class="grid-2" style="margin-bottom: 1rem">
+        <div v-if="isAdmin" class="grid-2" style="margin-bottom: 1rem">
           <form class="card" @submit.prevent="submitZone">
             <h2 style="margin-top: 0; font-size: 1.05rem">新建宿舍园区</h2>
             <div class="field">
@@ -1332,9 +1416,17 @@ onUnmounted(() => {
                   <td data-label="温度 / 版本">{{ d.cpu_temp_c != null ? d.cpu_temp_c.toFixed(1) + '°C' : '-' }} · v{{ d.app_version || '-' }} / {{ d.model_version || '-' }}</td>
                   <td data-label="远程控制" style="display: flex; gap: 0.4rem; flex-wrap: wrap">
                     <button type="button" class="btn btn-primary" :disabled="d.status === 'DISABLED'" @click="sendDeviceCmd(d.device_id, 'OPEN_DOOR')">远程开门</button>
-                    <button type="button" class="btn" :disabled="d.status === 'DISABLED'" @click="sendDeviceCmd(d.device_id, 'FORCE_RESYNC')">强制同步</button>
-                    <button type="button" class="btn" @click="openDeviceConfig(d)">参数/状态</button>
-                    <button type="button" class="btn btn-danger" @click="removeDevice(d)">删除</button>
+                    <button type="button" class="btn" :disabled="d.status === 'DISABLED'" @click="sendDeviceCmd(d.device_id, 'LOCK_DOOR')">立即上锁</button>
+                    <button type="button" class="btn" :disabled="d.status === 'DISABLED'" @click="sendDeviceCmd(d.device_id, 'TRIGGER_EXIT_BUTTON')">出门按钮</button>
+                    <button type="button" class="btn" :disabled="d.status === 'DISABLED'" @click="sendDeviceCmd(d.device_id, 'SET_DIRECTION', { direction: 'IN' })">设进门</button>
+                    <button type="button" class="btn" :disabled="d.status === 'DISABLED'" @click="sendDeviceCmd(d.device_id, 'SET_DIRECTION', { direction: 'OUT' })">设出门</button>
+                    <button type="button" class="btn" :disabled="d.status === 'DISABLED'" @click="sendDeviceCmd(d.device_id, 'WAKE_SCREEN')">唤醒</button>
+                    <button type="button" class="btn" :disabled="d.status === 'DISABLED'" @click="sendDeviceCmd(d.device_id, 'SLEEP_SCREEN')">熄屏</button>
+                    <button v-if="isAdmin" type="button" class="btn" :disabled="d.status === 'DISABLED'" @click="sendDeviceCmd(d.device_id, 'SIMULATE_DOOR_OPEN', { open: true })">模拟门开</button>
+                    <button v-if="isAdmin" type="button" class="btn" :disabled="d.status === 'DISABLED'" @click="sendDeviceCmd(d.device_id, 'SIMULATE_DOOR_OPEN', { open: false })">模拟门关</button>
+                    <button v-if="isAdmin" type="button" class="btn" :disabled="d.status === 'DISABLED'" @click="sendDeviceCmd(d.device_id, 'FORCE_RESYNC')">强制同步</button>
+                    <button v-if="isAdmin" type="button" class="btn" @click="openDeviceConfig(d)">参数/状态</button>
+                    <button v-if="isAdmin" type="button" class="btn btn-danger" @click="removeDevice(d)">删除</button>
                   </td>
                 </tr>
                 <tr v-if="devices.length === 0">
@@ -1342,6 +1434,50 @@ onUnmounted(() => {
                 </tr>
               </tbody>
             </table>
+          </div>
+        </div>
+
+        <div v-if="isAdmin" class="grid-2" style="margin-top: 1rem">
+          <form class="card" @submit.prevent="submitCreateUser">
+            <h2 style="margin-top: 0; font-size: 1.05rem">新增门卫 / 管理员账号</h2>
+            <div class="field">
+              <label for="u-name">用户名</label>
+              <input id="u-name" v-model="newUserForm.username" type="text" required placeholder="例如 guard2" />
+            </div>
+            <div class="field">
+              <label for="u-pass">初始密码（至少 6 位）</label>
+              <input id="u-pass" v-model="newUserForm.password" type="password" required minlength="6" />
+            </div>
+            <div class="field">
+              <label for="u-role">权限角色</label>
+              <select id="u-role" v-model="newUserForm.role">
+                <option value="GUARD">门卫 (GUARD · 开锁/上锁/看记录)</option>
+                <option value="SUPER_ADMIN">管理员 (SUPER_ADMIN · 全部权限)</option>
+              </select>
+            </div>
+            <button type="submit" class="btn btn-primary" :disabled="busy">创建账号</button>
+          </form>
+
+          <div class="card">
+            <h2 style="margin-top: 0; font-size: 1.05rem">系统账号与权限列表</h2>
+            <div class="table-wrapper">
+              <table>
+                <thead><tr><th>账号</th><th>角色</th><th>操作</th></tr></thead>
+                <tbody>
+                  <tr v-for="u in adminUsers" :key="u.id">
+                    <td>{{ u.username }}</td>
+                    <td>
+                      <span class="badge" :class="u.role === 'SUPER_ADMIN' ? 'badge-ok' : 'badge-warn'">
+                        {{ u.role === 'SUPER_ADMIN' ? '管理员' : '门卫' }}
+                      </span>
+                    </td>
+                    <td>
+                      <button type="button" class="btn btn-danger" :disabled="u.username === currentUsername" @click="removeUser(u)">删除</button>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       </section>

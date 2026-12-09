@@ -21,6 +21,22 @@ bool CameraPreviewItem::hasFrame() const
     return m_hasFrame;
 }
 
+bool CameraPreviewItem::fillCrop() const
+{
+    return m_fillCrop;
+}
+
+void CameraPreviewItem::setFillCrop(bool fillCrop)
+{
+    if (m_fillCrop == fillCrop) {
+        return;
+    }
+    m_fillCrop = fillCrop;
+    refreshPaintedRect();
+    update();
+    emit fillCropChanged();
+}
+
 void CameraPreviewItem::setFrame(const QImage &frame)
 {
     bool sizeChanged = false;
@@ -70,7 +86,8 @@ QRectF CameraPreviewItem::computeTargetRect(const QSize &frameSize) const
         return {};
     }
 
-    const QSizeF scaled = QSizeF(frameSize).scaled(QSizeF(itemW, itemH), Qt::KeepAspectRatio);
+    const Qt::AspectRatioMode mode = m_fillCrop ? Qt::KeepAspectRatioByExpanding : Qt::KeepAspectRatio;
+    const QSizeF scaled = QSizeF(frameSize).scaled(QSizeF(itemW, itemH), mode);
     const qreal x = (itemW - scaled.width()) * 0.5;
     const qreal y = (itemH - scaled.height()) * 0.5;
     return QRectF(x, y, scaled.width(), scaled.height());
@@ -109,9 +126,12 @@ QSGNode *CameraPreviewItem::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeDat
         node->setOwnsTexture(true);
     }
 
+    const QRectF target = computeTargetRect(img.size());
+    const bool oneToOne = qFuzzyCompare(target.width(), qreal(img.width()))
+        && qFuzzyCompare(target.height(), qreal(img.height()));
     QSGTexture *tex = window()->createTextureFromImage(img);
     node->setTexture(tex);
-    node->setFiltering(QSGTexture::Linear);
-    node->setRect(computeTargetRect(img.size()));
+    node->setFiltering(oneToOne ? QSGTexture::Nearest : QSGTexture::Linear);
+    node->setRect(target);
     return node;
 }

@@ -54,12 +54,21 @@ private slots:
 private:
     QString resolveWebDirectory() const;
     void setupRoutes();
+    QByteArray signToken(const QString &username, const QString &role) const;
+    bool verifyAuth(const QString &authHeader,
+                    const QString &queryToken,
+                    bool requireAdmin,
+                    QString *outUser = nullptr,
+                    QString *outRole = nullptr,
+                    int *outStatus = nullptr,
+                    QString *outErr = nullptr) const;
 
     DatabaseManager *m_database = nullptr;
     FaceEngine *m_engine = nullptr;
     SystemMonitor *m_monitor = nullptr;
     CameraWorker *m_camera = nullptr;
     QObject *m_controllerObject = nullptr;
+    QByteArray m_authSecret;
 
     std::unique_ptr<httplib::Server> m_http;
     std::thread m_httpThread;

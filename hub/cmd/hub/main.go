@@ -24,6 +24,9 @@ func main() {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	pool, err := db.ConnectAndMigrate(ctx, cfg.PostgresDSN, migrations.InitSQL, cfg.DefaultAdminUser, cfg.DefaultAdminPass)
+	if err == nil {
+		err = db.EnsureUserWithRole(ctx, pool, cfg.DefaultGuardUser, cfg.DefaultGuardPass, "GUARD")
+	}
 	cancel()
 	if err != nil {
 		log.Fatalf("database init failed: %v", err)

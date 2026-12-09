@@ -20,6 +20,7 @@ ApplicationWindow {
             : qsTr("FaceSentinel · 边缘门禁终端"))
     color: Theme.bgPrimary
     font.family: "Inter"
+    font.hintingPreference: Font.PreferFullHinting
 
     GateView {
         anchors.fill: parent

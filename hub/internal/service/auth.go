@@ -36,7 +36,19 @@ func NewAuthService(pool *pgxpool.Pool, jwtSecret string) *AuthService {
 	}
 }
 
+type UserItem struct {
+	ID        uuid.UUID `json:"id"`
+	Username  string    `json:"username"`
+	Role      string    `json:"role"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
 func (s *AuthService) Login(ctx context.Context, username, password string) (string, error) {
+	token, _, err := s.LoginWithRole(ctx, username, password)
+	return token, err
+}
+
+func (s *AuthService) LoginWithRole(ctx context.Context, username, password string) (string, string, error) {
 	var uid uuid.UUID
 	var hash, role string
 	err := s.pool.QueryRow(ctx,
@@ -44,13 +56,13 @@ func (s *AuthService) Login(ctx context.Context, username, password string) (str
 		username,
 	).Scan(&uid, &hash, &role)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", ErrInvalidCredentials
+		return "", "", ErrInvalidCredentials
 	}
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)); err != nil {
-		return "", ErrInvalidCredentials
+		return "", "", ErrInvalidCredentials
 	}
 
 	now := time.Now()
@@ -64,7 +76,61 @@ func (s *AuthService) Login(ctx context.Context, username, password string) (str
 		},
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-	return token.SignedString(s.jwtSecret)
+	signed, err := token.SignedString(s.jwtSecret)
+	return signed, role, err
+}
+
+func (s *AuthService) ListUsers(ctx context.Context) ([]UserItem, error) {
+	rows, err := s.pool.Query(ctx, `SELECT id, username, role, created_at FROM admin_users ORDER BY created_at ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]UserItem, 0)
+	for rows.Next() {
+		var u UserItem
+		if err := rows.Scan(&u.ID, &u.Username, &u.Role, &u.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+func (s *AuthService) CreateUser(ctx context.Context, username, password, role string) (*UserItem, error) {
+	if len(password) < 6 {
+		return nil, errors.New("password must be at least 6 characters")
+	}
+	if role != "SUPER_ADMIN" && role != "GUARD" {
+		return nil, errors.New("role must be SUPER_ADMIN or GUARD")
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err != nil {
+		return nil, err
+	}
+	var u UserItem
+	err = s.pool.QueryRow(ctx,
+		`INSERT INTO admin_users (username, password_hash, role) VALUES ($1, $2, $3) RETURNING id, username, role, created_at`,
+		username, string(hash), role,
+	).Scan(&u.ID, &u.Username, &u.Role, &u.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	return &u, nil
+}
+
+func (s *AuthService) DeleteUser(ctx context.Context, id uuid.UUID, selfID uuid.UUID) error {
+	if id == selfID {
+		return errors.New("cannot delete current user")
+	}
+	tag, err := s.pool.Exec(ctx, `DELETE FROM admin_users WHERE id = $1`, id)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return pgx.ErrNoRows
+	}
+	return nil
 }
 
 func (s *AuthService) ParseToken(tokenStr string) (*AdminClaims, error) {

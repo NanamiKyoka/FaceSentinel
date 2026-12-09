@@ -188,6 +188,13 @@ export interface CurfewStatsResponse {
   consecutive_absent: ConsecutiveAbsentItem[]
 }
 
+export interface UserItem {
+  id: string
+  username: string
+  role: 'SUPER_ADMIN' | 'GUARD'
+  created_at: string
+}
+
 export interface CurfewPolicy {
   enabled: boolean
   curfew_time: string
@@ -265,11 +272,21 @@ export async function downloadBlob(path: string, filename: string): Promise<void
 
 export const api = {
   login: (username: string, password: string) =>
-    request<{ access_token: string }>('/admin/login', {
+    request<{ access_token: string; username?: string; role?: string }>('/admin/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username, password }),
     }),
+  me: () => request<{ user_id: string; username: string; role: string }>('/admin/me'),
+  users: () => request<UserItem[]>('/admin/users'),
+  createUser: (body: { username: string; password: string; role: 'SUPER_ADMIN' | 'GUARD' }) =>
+    request<UserItem>('/admin/users', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+  deleteUser: (userId: string) =>
+    request<{ deleted: string }>(`/admin/users/${userId}`, { method: 'DELETE' }),
   changePassword: (old_password: string, new_password: string) =>
     request<{ changed: boolean }>('/admin/change-password', {
       method: 'POST',

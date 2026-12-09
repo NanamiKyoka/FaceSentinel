@@ -61,3 +61,25 @@ func ensureDefaultAdmin(ctx context.Context, pool *pgxpool.Pool, username, passw
 	}
 	return nil
 }
+
+func EnsureUserWithRole(ctx context.Context, pool *pgxpool.Pool, username, password, role string) error {
+	if username == "" || password == "" {
+		return nil
+	}
+	var count int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM admin_users WHERE role = $1`, role).Scan(&count); err != nil {
+		return fmt.Errorf("count %s users: %w", role, err)
+	}
+	if count > 0 {
+		return nil
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err != nil {
+		return fmt.Errorf("hash %s password: %w", role, err)
+	}
+	_, err = pool.Exec(ctx,
+		`INSERT INTO admin_users (username, password_hash, role) VALUES ($1, $2, $3) ON CONFLICT (username) DO NOTHING`,
+		username, string(hash), role,
+	)
+	return err
+}

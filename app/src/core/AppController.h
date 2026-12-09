@@ -197,6 +197,7 @@ public:
 
     Q_INVOKABLE void refreshDashboard();
     Q_INVOKABLE void toggleCamera();
+    Q_INVOKABLE void setCameraRunning(bool running);
     Q_INVOKABLE void wakeScreen();
     Q_INVOKABLE void sleepScreenNow();
     Q_INVOKABLE void reloadModels();
@@ -207,6 +208,7 @@ public:
     Q_INVOKABLE void simulateDoorOpen(bool open);
     Q_INVOKABLE void triggerExitButton();
     Q_INVOKABLE void remoteTestUnlock();
+    Q_INVOKABLE void lockDoorNow();
 
 public slots:
     void shutdown();
