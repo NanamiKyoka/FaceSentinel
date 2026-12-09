@@ -37,6 +37,13 @@ public:
     bool applySnapshot(qint64 snapshotSeq, const QJsonArray &items);
     bool applyIncrementalChanges(qint64 nextSeq, const QJsonArray &changes);
     bool clearSyncedDirectory();
+    bool upsertLocalPersonWithFeature(const QString &personNo,
+                                      const QString &name,
+                                      const QString &personType,
+                                      const QString &roomNo,
+                                      const QByteArray &vectorBlob,
+                                      QString *outPersonUuid = nullptr);
+    bool deleteLocalPerson(const QString &personUuid);
 
     bool recordOutboxLog(const QString &personUuid,
                          const QString &personName,

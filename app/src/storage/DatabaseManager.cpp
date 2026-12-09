@@ -577,6 +577,101 @@ bool DatabaseManager::clearSyncedDirectory()
     return applySnapshot(0, QJsonArray{});
 }
 
+bool DatabaseManager::upsertLocalPersonWithFeature(const QString &personNo,
+                                                 const QString &name,
+                                                 const QString &personType,
+                                                 const QString &roomNo,
+                                                 const QByteArray &vectorBlob,
+                                                 QString *outPersonUuid)
+{
+    if (!m_isOpen || name.trimmed().isEmpty() || vectorBlob.isEmpty()) {
+        return false;
+    }
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName);
+    if (!db.transaction()) {
+        m_lastError = db.lastError().text();
+        return false;
+    }
+
+    QString personUuid;
+    const QString trimmedNo = personNo.trimmed();
+    if (!trimmedNo.isEmpty()) {
+        QSqlQuery findQ(db);
+        findQ.prepare(QStringLiteral("SELECT person_uuid FROM local_persons WHERE person_no = :pno LIMIT 1;"));
+        findQ.bindValue(QStringLiteral(":pno"), trimmedNo);
+        if (findQ.exec() && findQ.next()) {
+            personUuid = findQ.value(0).toString();
+        }
+    }
+    if (personUuid.isEmpty()) {
+        personUuid = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    }
+
+    const QString ptype = personType.trimmed().isEmpty() ? QStringLiteral("STUDENT") : personType.trimmed().toUpper();
+    QSqlQuery upPerson(db);
+    upPerson.prepare(QStringLiteral(
+        "INSERT OR REPLACE INTO local_persons "
+        "(person_uuid, person_no, name, person_type, room_no, valid_from, valid_to, schedule_json, is_active, updated_seq) "
+        "VALUES (:uuid, :pno, :name, :ptype, :room, 0, 4102444799, '{}', 1, 0);"));
+    upPerson.bindValue(QStringLiteral(":uuid"), personUuid);
+    upPerson.bindValue(QStringLiteral(":pno"), nonNullText(trimmedNo));
+    upPerson.bindValue(QStringLiteral(":name"), nonNullText(name.trimmed()));
+    upPerson.bindValue(QStringLiteral(":ptype"), ptype);
+    upPerson.bindValue(QStringLiteral(":room"), nonNullText(roomNo.trimmed()));
+    if (!upPerson.exec()) {
+        m_lastError = upPerson.lastError().text();
+        db.rollback();
+        return false;
+    }
+
+    QSqlQuery delEmb(db);
+    delEmb.prepare(QStringLiteral("DELETE FROM local_embeddings WHERE person_uuid = :puuid;"));
+    delEmb.bindValue(QStringLiteral(":puuid"), personUuid);
+    if (!delEmb.exec()) {
+        m_lastError = delEmb.lastError().text();
+        db.rollback();
+        return false;
+    }
+
+    QSqlQuery insEmb(db);
+    insEmb.prepare(QStringLiteral(
+        "INSERT INTO local_embeddings (embedding_uuid, person_uuid, model_version, vector_blob) "
+        "VALUES (:euuid, :puuid, 'sface_2021dec', :blob);"));
+    insEmb.bindValue(QStringLiteral(":euuid"), QUuid::createUuid().toString(QUuid::WithoutBraces));
+    insEmb.bindValue(QStringLiteral(":puuid"), personUuid);
+    insEmb.bindValue(QStringLiteral(":blob"), vectorBlob);
+    if (!insEmb.exec()) {
+        m_lastError = insEmb.lastError().text();
+        db.rollback();
+        return false;
+    }
+
+    if (!db.commit()) {
+        m_lastError = db.lastError().text();
+        db.rollback();
+        return false;
+    }
+    if (outPersonUuid) {
+        *outPersonUuid = personUuid;
+    }
+    return true;
+}
+
+bool DatabaseManager::deleteLocalPerson(const QString &personUuid)
+{
+    if (!m_isOpen || personUuid.trimmed().isEmpty()) {
+        return false;
+    }
+    QSqlQuery q(QSqlDatabase::database(m_connectionName));
+    q.prepare(QStringLiteral("DELETE FROM local_persons WHERE person_uuid = :uuid;"));
+    q.bindValue(QStringLiteral(":uuid"), personUuid.trimmed());
+    if (!q.exec()) {
+        m_lastError = q.lastError().text();
+        return false;
+    }
+    return q.numRowsAffected() > 0;
+}
+
 bool DatabaseManager::recordOutboxLog(const QString &personUuid,
                                       const QString &personName,
                                       const QString &direction,

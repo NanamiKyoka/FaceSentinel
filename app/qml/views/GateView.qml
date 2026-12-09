@@ -89,16 +89,16 @@ Item {
                 Rectangle {
                     visible: boxDel.isPrimary
                     x: 0
-                    y: parent.y > 28 ? -26 : 4
-                    width: Math.min(root.width - 16, boxLabel.implicitWidth + 14)
-                    height: 22
+                    y: parent.y > 32 ? -30 : 4
+                    width: Math.min(root.width - 16, boxLabel.implicitWidth + 16)
+                    height: 26
                     radius: 4
                     color: root.liveBoxColor
 
                     Label {
                         id: boxLabel
                         anchors.centerIn: parent
-                        font.pixelSize: 12
+                        font.pixelSize: 14
                         font.weight: Font.Bold
                         color: "#FFFFFF"
                         text: {
@@ -146,12 +146,12 @@ Item {
             anchors.top: parent.top
             anchors.left: parent.left
             anchors.right: parent.right
-            anchors.margins: 8
-            height: 32
-            radius: 8
-            color: "#CC0F172A"
+            anchors.margins: 6
+            height: 36
+            radius: 6
+            color: "#000000"
             border.width: 1
-            border.color: "#334155"
+            border.color: "#475569"
 
             RowLayout {
                 anchors.fill: parent
@@ -160,9 +160,9 @@ Item {
                 spacing: 6
 
                 Rectangle {
-                    Layout.preferredWidth: 8
-                    Layout.preferredHeight: 8
-                    radius: 4
+                    Layout.preferredWidth: 10
+                    Layout.preferredHeight: 10
+                    radius: 5
                     color: AppController.cameraActive
                         ? (AppController.hubOnline ? "#22C55E" : "#38BDF8")
                         : "#F59E0B"
@@ -173,42 +173,42 @@ Item {
                     text: AppController.paired
                         ? AppController.deviceCode
                         : qsTr("底库 %1 人").arg(AppController.personCount)
-                    color: "#F8FAFC"
-                    font.pixelSize: 13
+                    color: "#FFFFFF"
+                    font.pixelSize: 14
                     font.weight: Font.Bold
                     elide: Text.ElideRight
                 }
 
                 Rectangle {
                     implicitWidth: dirText.implicitWidth + 12
-                    implicitHeight: 22
+                    implicitHeight: 24
                     radius: 4
-                    color: AppController.activeDirection === "OUT" ? "#92400E" : "#3730A3"
+                    color: AppController.activeDirection === "OUT" ? "#92400E" : "#4338CA"
 
                     Label {
                         id: dirText
                         anchors.centerIn: parent
-                        text: AppController.activeDirection === "OUT" ? qsTr("出门 OUT") : qsTr("进门 IN")
+                        text: AppController.activeDirection === "OUT" ? qsTr("出门") : qsTr("进门")
                         color: "#FFFFFF"
-                        font.pixelSize: 12
+                        font.pixelSize: 13
                         font.weight: Font.Bold
                     }
                 }
 
                 Rectangle {
                     implicitWidth: lockText.implicitWidth + 12
-                    implicitHeight: 22
+                    implicitHeight: 24
                     radius: 4
                     color: AppController.doorUnlocked ? "#15803D" : "#1E293B"
                     border.width: 1
-                    border.color: AppController.doorUnlocked ? "#22C55E" : "#475569"
+                    border.color: AppController.doorUnlocked ? "#22C55E" : "#64748B"
 
                     Label {
                         id: lockText
                         anchors.centerIn: parent
                         text: AppController.doorUnlocked ? qsTr("已开锁") : qsTr("已上锁")
                         color: "#FFFFFF"
-                        font.pixelSize: 12
+                        font.pixelSize: 13
                         font.weight: Font.Bold
                     }
                 }
@@ -220,19 +220,19 @@ Item {
             anchors.top: topHud.bottom
             anchors.topMargin: 6
             anchors.horizontalCenter: parent.horizontalCenter
-            width: pairHudLabel.implicitWidth + 18
-            height: 24
+            width: pairHudLabel.implicitWidth + 20
+            height: 28
             radius: 6
-            color: "#CC0F172A"
+            color: "#000000"
             border.width: 1
-            border.color: "#D97706"
+            border.color: "#F59E0B"
 
             Label {
                 id: pairHudLabel
                 anchors.centerIn: parent
                 text: qsTr("配对码: %1").arg(AppController.pairingCode)
                 color: "#FBBF24"
-                font.pixelSize: 13
+                font.pixelSize: 14
                 font.weight: Font.Bold
             }
         }
@@ -241,18 +241,18 @@ Item {
             anchors.bottom: parent.bottom
             anchors.left: parent.left
             anchors.right: parent.right
-            anchors.margins: 8
-            height: bottomCol.implicitHeight + 14
-            radius: 8
-            color: "#D90F172A"
+            anchors.margins: 6
+            height: bottomCol.implicitHeight + 16
+            radius: 6
+            color: "#000000"
             border.width: 1
-            border.color: "#334155"
+            border.color: "#475569"
 
             ColumnLayout {
                 id: bottomCol
                 anchors.fill: parent
                 anchors.margins: 8
-                spacing: 3
+                spacing: 4
 
                 Label {
                     Layout.fillWidth: true
@@ -264,9 +264,9 @@ Item {
                         if (AppController.liveMatchedName.length > 0 && AppController.doorUnlocked) {
                             return "#4ADE80"
                         }
-                        return "#F8FAFC"
+                        return "#FFFFFF"
                     }
-                    font.pixelSize: 15
+                    font.pixelSize: 17
                     font.weight: Font.Bold
                     elide: Text.ElideRight
                 }
@@ -280,8 +280,9 @@ Item {
                             : (AppController.latestInferenceMs > 0 ? qsTr("%1ms").arg(Number(AppController.latestInferenceMs).toFixed(0)) : "--")
                         return qsTr("相似 %1 · %2 · %3").arg(simStr).arg(msStr).arg(AppController.boardTempText)
                     }
-                    color: "#CBD5E1"
-                    font.pixelSize: 12
+                    color: "#E2E8F0"
+                    font.pixelSize: 13
+                    font.weight: Font.Medium
                     elide: Text.ElideRight
                 }
             }

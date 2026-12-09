@@ -31,6 +31,8 @@
 #include <QWebSocket>
 #include <QWebSocketServer>
 
+#include <opencv2/imgcodecs.hpp>
+
 #include <algorithm>
 #include <chrono>
 #include <thread>
@@ -713,6 +715,135 @@ void WebServer::setupRoutes()
             QJsonObject o;
             o[QStringLiteral("ok")] = true;
             o[QStringLiteral("message")] = msg;
+            return o;
+        });
+    });
+
+    m_http->Post("/api/persons/enroll", [this](const httplib::Request &req, httplib::Response &res) {
+        if (m_stopping.load()) {
+            res.status = 503;
+            return;
+        }
+        QString user, role, err;
+        int status = 401;
+        if (!verifyAuth(QString::fromStdString(req.get_header_value("Authorization")), QString(), true, &user, &role, &status, &err)) {
+            res.status = status;
+            QJsonObject e;
+            e[QStringLiteral("detail")] = err;
+            const QByteArray b = jsonBytes(e);
+            res.set_content(b.constData(), b.size(), "application/json; charset=utf-8");
+            return;
+        }
+
+        const QJsonObject p = QJsonDocument::fromJson(QByteArray::fromStdString(req.body)).object();
+        const QString personNo = p.value(QStringLiteral("person_no")).toString().trimmed();
+        const QString name = p.value(QStringLiteral("name")).toString().trimmed();
+        const QString personType = p.value(QStringLiteral("person_type")).toString(QStringLiteral("STUDENT"));
+        const QString roomNo = p.value(QStringLiteral("department")).toString().trimmed();
+        const bool useCamera = p.value(QStringLiteral("use_camera")).toBool(false);
+
+        if (name.isEmpty()) {
+            res.status = 400;
+            res.set_content("{\"detail\":\"姓名不能为空\"}", "application/json; charset=utf-8");
+            return;
+        }
+
+        cv::Mat bgr;
+        if (useCamera) {
+            if (!m_camera || !m_camera->latestFrameCopy(bgr) || bgr.empty()) {
+                res.status = 400;
+                res.set_content("{\"detail\":\"当前摄像头无可用画面，请先启动摄像头\"}", "application/json; charset=utf-8");
+                return;
+            }
+        } else {
+            QString b64 = p.value(QStringLiteral("image_base64")).toString().trimmed();
+            const qsizetype commaIdx = b64.indexOf(QLatin1Char(','));
+            if (commaIdx >= 0) {
+                b64 = b64.mid(commaIdx + 1);
+            }
+            const QByteArray imgBytes = QByteArray::fromBase64(b64.toUtf8());
+            if (imgBytes.isEmpty()) {
+                res.status = 400;
+                res.set_content("{\"detail\":\"请上传人脸照片或选择抓拍摄像头\"}", "application/json; charset=utf-8");
+                return;
+            }
+            std::vector<uchar> buf(imgBytes.begin(), imgBytes.end());
+            bgr = cv::imdecode(buf, cv::IMREAD_COLOR);
+            if (bgr.empty()) {
+                res.status = 400;
+                res.set_content("{\"detail\":\"照片解码失败，请使用 JPG/PNG 图片\"}", "application/json; charset=utf-8");
+                return;
+            }
+        }
+
+        if (!m_engine || !m_engine->isDetectorReady() || !m_engine->isRecognizerReady()) {
+            res.status = 503;
+            res.set_content("{\"detail\":\"视觉引擎尚未就绪\"}", "application/json; charset=utf-8");
+            return;
+        }
+
+        std::vector<FaceEngine::DetectedFace> detected;
+        if (!m_engine->detectAllFaces(bgr, detected) || detected.empty()) {
+            res.status = 400;
+            res.set_content("{\"detail\":\"未检测到清晰人脸，请正对镜头后重试\"}", "application/json; charset=utf-8");
+            return;
+        }
+        if (detected.size() > 1) {
+            res.status = 400;
+            res.set_content("{\"detail\":\"画面中存在多张人脸，请保持单人出镜\"}", "application/json; charset=utf-8");
+            return;
+        }
+
+        cv::Mat feat;
+        if (!m_engine->extractFeature(bgr, detected[0].faceRow, feat)) {
+            res.status = 500;
+            res.set_content("{\"detail\":\"人脸特征提取失败\"}", "application/json; charset=utf-8");
+            return;
+        }
+        const QByteArray vectorBlob = FaceEngine::featureToBytes(feat);
+
+        bool saved = false;
+        QString personUuid;
+        QString dbErr;
+        QMetaObject::invokeMethod(
+            m_controllerObject,
+            [&]() {
+                saved = m_database->upsertLocalPersonWithFeature(personNo, name, personType, roomNo, vectorBlob, &personUuid);
+                if (saved) {
+                    QMetaObject::invokeMethod(m_controllerObject, "refreshDashboard", Qt::DirectConnection);
+                } else {
+                    dbErr = m_database->lastError();
+                }
+            },
+            Qt::BlockingQueuedConnection);
+
+        if (!saved) {
+            res.status = 500;
+            QJsonObject e;
+            e[QStringLiteral("detail")] = dbErr.isEmpty() ? QStringLiteral("写入本地底库失败") : dbErr;
+            const QByteArray b = jsonBytes(e);
+            res.set_content(b.constData(), b.size(), "application/json; charset=utf-8");
+            return;
+        }
+
+        QJsonObject out;
+        out[QStringLiteral("ok")] = true;
+        out[QStringLiteral("person_uuid")] = personUuid;
+        out[QStringLiteral("message")] = QStringLiteral("已录入 %1 至本地底库并立即生效").arg(name);
+        const QByteArray b = jsonBytes(out);
+        res.set_content(b.constData(), b.size(), "application/json; charset=utf-8");
+    });
+
+    m_http->Post("/api/persons/delete", [this, handleControl](const httplib::Request &req, httplib::Response &res) {
+        handleControl(req, res, true, [this](const QJsonObject &p, const QString &, const QString &) {
+            const QString uuid = p.value(QStringLiteral("person_uuid")).toString().trimmed();
+            const bool deleted = m_database->deleteLocalPerson(uuid);
+            if (deleted) {
+                QMetaObject::invokeMethod(m_controllerObject, "refreshDashboard", Qt::DirectConnection);
+            }
+            QJsonObject o;
+            o[QStringLiteral("ok")] = deleted;
+            o[QStringLiteral("message")] = deleted ? QStringLiteral("已从本地底库删除") : QStringLiteral("未找到该人员");
             return o;
         });
     });
