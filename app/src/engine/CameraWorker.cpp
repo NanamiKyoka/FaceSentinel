@@ -136,6 +136,27 @@ double CameraWorker::matchThreshold() const
     return m_matchThreshold.load();
 }
 
+void CameraWorker::setScreenOffDelaySec(int delaySec)
+{
+    const qint64 ms = delaySec <= 0 ? 0 : static_cast<qint64>(std::clamp(delaySec, 5, 600)) * 1000;
+    m_gate.setScreenOffDelayMs(ms);
+}
+
+int CameraWorker::screenOffDelaySec() const
+{
+    return static_cast<int>(m_gate.screenOffDelayMs() / 1000);
+}
+
+void CameraWorker::wakeFromSleep()
+{
+    m_gate.wakeFromSleep(steadyNowMs());
+}
+
+void CameraWorker::enterSleepNow()
+{
+    m_gate.enterSleepNow(steadyNowMs());
+}
+
 void CameraWorker::armCooldownHold(double cx, double cy, double w, double h, qint64 durationMs)
 {
     m_gate.armCooldownHold(cx, cy, w, h, durationMs, steadyNowMs());
@@ -439,10 +460,17 @@ bool CameraWorker::openCamera(cv::VideoCapture &cap,
         || (backend == QStringLiteral("v4l2"))
         || (backend == QStringLiteral("gstreamer"));
     if (!preferV4l2 && (backend == QStringLiteral("auto") || backend == QStringLiteral("libcamera"))) {
+        bool hasImx219 = false;
+        const QDir v4lDir(QStringLiteral("/sys/class/video4linux"));
+        for (const QString &entry : v4lDir.entryList({QStringLiteral("v4l-subdev*")}, QDir::Dirs | QDir::NoDotAndDotDot)) {
+            QFile nf(v4lDir.filePath(entry + QStringLiteral("/name")));
+            if (nf.open(QIODevice::ReadOnly) && nf.readAll().toLower().contains("imx219")) {
+                hasImx219 = true;
+                break;
+            }
+        }
         QStringList libcamPipes;
-        if (!hasCustomSize || (reqW * 3 == reqH * 4)) {
-            // Capture native 3280x2464 (182.4 MHz pixel rate) and downscale in NV12 to avoid
-            // IMX219 1640x1232 (364.8 MHz) RKISP1 line-sync tearing while keeping full 4:3 FOV.
+        if (hasImx219 && (!hasCustomSize || (reqW * 3 == reqH * 4))) {
             libcamPipes << QStringLiteral("libcamerasrc ! video/x-raw,format=NV12,width=3280,height=2464 ! "
                                           "videoscale method=1 ! video/x-raw,format=NV12,width=%1,height=%2 ! "
                                           "videoconvert ! video/x-raw,format=BGR ! appsink drop=1 sync=false")
@@ -466,9 +494,10 @@ bool CameraWorker::openCamera(cv::VideoCapture &cap,
                 isHardwareIspManagedOut = true;
                 const int actualW = static_cast<int>(cap.get(cv::CAP_PROP_FRAME_WIDTH));
                 const int actualH = static_cast<int>(cap.get(cv::CAP_PROP_FRAME_HEIGHT));
+                const QString tag = hasImx219 ? QStringLiteral("libcamera RKISP1") : QStringLiteral("libcamera");
                 sourceLabel = (actualW > 0 && actualH > 0)
-                    ? QStringLiteral("libcamera RKISP1 (%1x%2)").arg(actualW).arg(actualH)
-                    : QStringLiteral("libcamera RKISP1");
+                    ? QStringLiteral("%1 (%2x%3)").arg(tag).arg(actualW).arg(actualH)
+                    : tag;
                 return true;
             }
         }
@@ -599,6 +628,7 @@ void CameraWorker::runLoop()
     cv::Mat enhanced;
     cv::Mat rgb;
     bool wasStandby = false;
+    bool wasSleeping = false;
     while (m_running.load()) {
         if (!staticFrame.empty()) {
             frame = staticFrame.clone();
@@ -630,6 +660,32 @@ void CameraWorker::runLoop()
             } else if (rotateDeg == 270) {
                 cv::rotate(frame, frame, cv::ROTATE_90_COUNTERCLOCKWISE);
             }
+        }
+
+        if (m_gate.isSleepScreen()) {
+            const qint64 nowMs = steadyNowMs();
+            const InferenceGate::TickAction sleepAction = m_gate.evaluateTick(frame, nowMs);
+            if (sleepAction == InferenceGate::TickAction::SkipSleep) {
+                if (!wasSleeping) {
+                    wasSleeping = true;
+                    wasStandby = true;
+                    emit screenSleepChanged(true);
+                    emit analysisReady(
+                        false, 0, false, QString(), 0.0, 0.0, 0.0, 0.0, QVariantList(),
+                        QStringLiteral("NONE"), 0.0, 0.0, 0.0, 0.0, 0,
+                        QString(), QString(), QString(), 0, 0, QString(), 0.0, 0.0,
+                        QStringLiteral("SLEEP_SCREEN"));
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(180));
+                continue;
+            }
+            if (wasSleeping) {
+                wasSleeping = false;
+                emit screenSleepChanged(false);
+            }
+        } else if (wasSleeping) {
+            wasSleeping = false;
+            emit screenSleepChanged(false);
         }
 
         if (!isSimulated && !isHardwareIspManaged) {
@@ -670,6 +726,20 @@ void CameraWorker::runLoop()
             const double fw = static_cast<double>(activeFrame->cols);
             const double fh = static_cast<double>(activeFrame->rows);
             const InferenceGate::TickAction action = m_gate.evaluateTick(*activeFrame, nowMs);
+
+            if (action == InferenceGate::TickAction::SkipSleep) {
+                if (!wasSleeping) {
+                    wasSleeping = true;
+                    wasStandby = true;
+                    emit screenSleepChanged(true);
+                    emit analysisReady(
+                        false, 0, false, QString(), 0.0, 0.0, 0.0, 0.0, QVariantList(),
+                        QStringLiteral("NONE"), 0.0, 0.0, 0.0, 0.0, 0,
+                        QString(), QString(), QString(), 0, 0, QString(), 0.0, 0.0,
+                        QStringLiteral("SLEEP_SCREEN"));
+                }
+                continue;
+            }
 
             if (action == InferenceGate::TickAction::SkipStandby) {
                 if (!wasStandby) {

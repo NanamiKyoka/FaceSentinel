@@ -190,6 +190,28 @@ private slots:
         QCOMPARE(gate.evaluateTick(motionScene, 12500), InferenceGate::TickAction::FullAnalyze);
         QCOMPARE(gate.mode(), InferenceGate::Mode::Active);
     }
+
+    void testInferenceGateSmartScreenOff()
+    {
+        InferenceGate gate;
+        gate.setScreenOffDelayMs(5000);
+        cv::Mat staticScene(480, 640, CV_8UC3, cv::Scalar(90, 90, 90));
+        qint64 t = 1000;
+
+        for (int i = 0; i < InferenceGate::kStandbyNoFaceStreak; ++i) {
+            gate.onFullAnalysisDone(staticScene, false, t + i * 100);
+        }
+        QCOMPARE(gate.mode(), InferenceGate::Mode::Standby);
+        QCOMPARE(gate.evaluateTick(staticScene, t + 6000), InferenceGate::TickAction::SkipSleep);
+        QCOMPARE(gate.mode(), InferenceGate::Mode::SleepScreen);
+        QCOMPARE(gate.evaluateTick(staticScene, t + 8000), InferenceGate::TickAction::SkipSleep);
+
+        cv::Mat motionScene = staticScene.clone();
+        cv::rectangle(motionScene, cv::Rect(160, 100, 260, 260), cv::Scalar(240, 240, 240), cv::FILLED);
+        QCOMPARE(gate.evaluateTick(motionScene, t + 8200), InferenceGate::TickAction::SkipSleep);
+        QCOMPARE(gate.evaluateTick(motionScene, t + 8400), InferenceGate::TickAction::FullAnalyze);
+        QCOMPARE(gate.mode(), InferenceGate::Mode::Active);
+    }
 };
 
 QTEST_MAIN(TestFaceEngine)

@@ -7,9 +7,11 @@ ApplicationWindow {
     id: window
 
     property int currentTabIndex: 0
+    readonly property bool compactGateMode: AppController.kioskMode || width < 680 || height < 560
 
-    width: 1280
-    height: 720
+    width: AppController.kioskMode ? 320 : 1280
+    height: AppController.kioskMode ? 480 : 720
+    visibility: AppController.kioskMode ? Window.FullScreen : Window.AutomaticVisibility
     visible: true
     title: AppController.paired
         ? qsTr("FaceSentinel · %1 (%2)").arg(AppController.deviceCode).arg(AppController.deviceDirection)
@@ -19,10 +21,16 @@ ApplicationWindow {
     color: Theme.bgPrimary
     font.family: "Inter"
 
+    GateView {
+        anchors.fill: parent
+        visible: window.compactGateMode
+    }
+
     RowLayout {
         anchors.fill: parent
         anchors.margins: 18
         spacing: 20
+        visible: !window.compactGateMode
 
         NeuPanel {
             Layout.preferredWidth: 256
@@ -139,6 +147,38 @@ ApplicationWindow {
             MonitorView {}
             DeviceView {}
             RecordsView {}
+        }
+    }
+
+    Rectangle {
+        anchors.fill: parent
+        z: 999
+        color: "#000000"
+        visible: AppController.screenOff
+
+        ColumnLayout {
+            anchors.centerIn: parent
+            spacing: 8
+
+            Label {
+                Layout.alignment: Qt.AlignHCenter
+                text: qsTr("智能熄屏待机中")
+                color: "#94A3B8"
+                font.pixelSize: 15
+                font.weight: Font.DemiBold
+            }
+
+            Label {
+                Layout.alignment: Qt.AlignHCenter
+                text: qsTr("靠近摄像头或轻触屏幕唤醒")
+                color: "#475569"
+                font.pixelSize: 12
+            }
+        }
+
+        MouseArea {
+            anchors.fill: parent
+            onPressed: AppController.wakeScreen()
         }
     }
 }

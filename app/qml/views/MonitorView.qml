@@ -31,7 +31,9 @@ Item {
     Connections {
         target: AppController
         function onFrameAvailable(frame) {
-            preview.setFrame(frame)
+            if (root.visible) {
+                preview.setFrame(frame)
+            }
         }
         function onCameraStateChanged() {
             if (!AppController.cameraActive) {
@@ -489,6 +491,33 @@ Item {
                         stepSize: 1
                         value: AppController.cpuThreadLimit
                         onMoved: AppController.cpuThreadLimit = Math.round(value)
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Label {
+                            text: qsTr("智能熄屏停止识别")
+                            color: Theme.textBody
+                            font.pixelSize: 13
+                        }
+                        Item { Layout.fillWidth: true }
+                        NeuButton {
+                            implicitHeight: 28
+                            implicitWidth: 68
+                            active: AppController.smartSleepEnabled
+                            text: AppController.smartSleepEnabled ? qsTr("%1 秒").arg(AppController.screenOffDelaySec) : qsTr("关闭")
+                            onClicked: AppController.smartSleepEnabled = !AppController.smartSleepEnabled
+                        }
+                    }
+
+                    NeuSlider {
+                        Layout.fillWidth: true
+                        enabled: AppController.smartSleepEnabled
+                        from: 5
+                        to: 120
+                        stepSize: 5
+                        value: AppController.screenOffDelaySec
+                        onMoved: AppController.screenOffDelaySec = Math.round(value)
                     }
 
                     Item {

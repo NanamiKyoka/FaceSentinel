@@ -42,6 +42,7 @@ qt_add_qml_module(facesentinel_app
         qml/views/MonitorView.qml
         qml/views/DeviceView.qml
         qml/views/RecordsView.qml
+        qml/views/GateView.qml
 )
 
 target_compile_definitions(facesentinel_app

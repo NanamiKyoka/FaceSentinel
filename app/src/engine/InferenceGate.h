@@ -16,13 +16,15 @@ public:
     enum class Mode {
         Active = 0,
         Standby,
-        CooldownHold
+        CooldownHold,
+        SleepScreen
     };
 
     enum class TickAction {
         SkipStandby = 0,
         FullAnalyze,
-        DetectOnly
+        DetectOnly,
+        SkipSleep
     };
 
     enum class HoldEvaluation {
@@ -40,6 +42,12 @@ public:
     static constexpr double kMotionChangedRatioThreshold = 0.025;
     static constexpr double kMotionMeanDiffThreshold = 3.5;
     static constexpr int kHoldMissLimit = 2;
+    static constexpr qint64 kDefaultScreenOffDelayMs = 15000;
+    static constexpr qint64 kSleepGraceMs = 1200;
+    static constexpr int kWakeMotionPixelThreshold = 22;
+    static constexpr double kWakeMotionChangedRatioThreshold = 0.06;
+    static constexpr double kWakeMotionMeanDiffThreshold = 6.0;
+    static constexpr int kWakeMotionStreakRequired = 2;
 
     static cv::Mat makeGrayThumb(const cv::Mat &frameBgr)
     {
@@ -74,13 +82,85 @@ public:
         return changedRatio >= kMotionChangedRatioThreshold;
     }
 
+    static bool hasWakeMotion(const cv::Mat &prevGrayThumb, const cv::Mat &curGrayThumb, double *outMeanDiff = nullptr)
+    {
+        if (prevGrayThumb.empty() || curGrayThumb.empty() || prevGrayThumb.size() != curGrayThumb.size()) {
+            return false;
+        }
+        cv::Mat diff;
+        cv::absdiff(curGrayThumb, prevGrayThumb, diff);
+        const double meanDiff = cv::mean(diff)[0];
+        if (outMeanDiff) {
+            *outMeanDiff = meanDiff;
+        }
+        if (meanDiff >= kWakeMotionMeanDiffThreshold) {
+            return true;
+        }
+        cv::Mat mask;
+        cv::threshold(diff, mask, kWakeMotionPixelThreshold, 255, cv::THRESH_BINARY);
+        const double changedRatio = static_cast<double>(cv::countNonZero(mask)) / static_cast<double>(diff.total());
+        return changedRatio >= kWakeMotionChangedRatioThreshold;
+    }
+
+    void setScreenOffDelayMs(qint64 delayMs)
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_screenOffDelayMs = delayMs <= 0 ? 0 : std::clamp<qint64>(delayMs, 5000, 600000);
+        if (m_screenOffDelayMs == 0 && m_sleepScreen) {
+            m_sleepScreen = false;
+            m_standby = false;
+            m_noFaceStreak = 0;
+            m_wakeMotionStreak = 0;
+        }
+    }
+
+    qint64 screenOffDelayMs() const
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_screenOffDelayMs;
+    }
+
+    bool isSleepScreen() const
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_sleepScreen;
+    }
+
+    void wakeFromSleep(qint64 nowMs)
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_sleepScreen = false;
+        m_standby = false;
+        m_noFaceStreak = 0;
+        m_wakeMotionStreak = 0;
+        m_lastActivityMs = nowMs;
+        m_sleepThumb.release();
+    }
+
+    void enterSleepNow(qint64 nowMs)
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_holdActive = false;
+        m_holdMissCount = 0;
+        m_standby = false;
+        m_sleepScreen = true;
+        m_sleepStartMs = nowMs;
+        m_wakeMotionStreak = 0;
+        m_sleepThumb.release();
+    }
+
     void reset()
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_standby = false;
         m_noFaceStreak = 0;
         m_lastProbeMs = 0;
+        m_lastActivityMs = 0;
         m_standbyThumb.release();
+        m_sleepScreen = false;
+        m_sleepStartMs = 0;
+        m_wakeMotionStreak = 0;
+        m_sleepThumb.release();
         m_holdActive = false;
         m_holdMissCount = 0;
         m_holdStartMs = 0;
@@ -94,6 +174,9 @@ public:
     Mode mode() const
     {
         std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_sleepScreen) {
+            return Mode::SleepScreen;
+        }
         if (m_holdActive) {
             return Mode::CooldownHold;
         }
@@ -106,6 +189,34 @@ public:
     TickAction evaluateTick(const cv::Mat &frameBgr, qint64 nowMs)
     {
         std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_sleepScreen) {
+            const cv::Mat thumb = makeGrayThumb(frameBgr);
+            if ((nowMs - m_sleepStartMs) < kSleepGraceMs || m_sleepThumb.empty()) {
+                if (!thumb.empty()) {
+                    m_sleepThumb = thumb;
+                }
+                return TickAction::SkipSleep;
+            }
+            double meanDiff = 0.0;
+            if (hasWakeMotion(m_sleepThumb, thumb, &meanDiff)) {
+                if (++m_wakeMotionStreak >= kWakeMotionStreakRequired) {
+                    m_sleepScreen = false;
+                    m_standby = false;
+                    m_noFaceStreak = 0;
+                    m_wakeMotionStreak = 0;
+                    m_lastActivityMs = nowMs;
+                    m_sleepThumb.release();
+                    return TickAction::FullAnalyze;
+                }
+            } else {
+                m_wakeMotionStreak = 0;
+                if (meanDiff < 2.5 && !thumb.empty()) {
+                    m_sleepThumb = thumb;
+                }
+            }
+            return TickAction::SkipSleep;
+        }
+
         if (m_holdActive) {
             if ((nowMs - m_holdStartMs) >= m_holdDurationMs) {
                 m_holdActive = false;
@@ -115,6 +226,19 @@ public:
                 return TickAction::FullAnalyze;
             }
             return TickAction::DetectOnly;
+        }
+
+        if (m_lastActivityMs == 0) {
+            m_lastActivityMs = nowMs;
+        }
+
+        if (m_screenOffDelayMs > 0 && m_standby && (nowMs - m_lastActivityMs) >= m_screenOffDelayMs) {
+            m_sleepScreen = true;
+            m_standby = false;
+            m_sleepStartMs = nowMs;
+            m_wakeMotionStreak = 0;
+            m_sleepThumb = makeGrayThumb(frameBgr);
+            return TickAction::SkipSleep;
         }
 
         if (!m_standby) {
@@ -142,9 +266,16 @@ public:
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         if (faceFound) {
+            m_sleepScreen = false;
             m_standby = false;
             m_noFaceStreak = 0;
+            m_wakeMotionStreak = 0;
+            m_lastActivityMs = nowMs;
             return;
+        }
+
+        if (m_lastActivityMs == 0) {
+            m_lastActivityMs = nowMs;
         }
 
         if (m_standby) {
@@ -232,7 +363,14 @@ private:
     bool m_standby = false;
     int m_noFaceStreak = 0;
     qint64 m_lastProbeMs = 0;
+    qint64 m_lastActivityMs = 0;
     cv::Mat m_standbyThumb;
+
+    bool m_sleepScreen = false;
+    qint64 m_screenOffDelayMs = kDefaultScreenOffDelayMs;
+    qint64 m_sleepStartMs = 0;
+    int m_wakeMotionStreak = 0;
+    cv::Mat m_sleepThumb;
 
     bool m_holdActive = false;
     int m_holdMissCount = 0;

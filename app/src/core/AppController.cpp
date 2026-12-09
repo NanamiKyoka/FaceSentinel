@@ -14,6 +14,11 @@
 #include <cmath>
 #include <vector>
 
+#ifdef Q_OS_LINUX
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
 AppController::AppController(QObject *parent)
     : QObject(parent)
     , m_camera(&m_engine, this)
@@ -122,6 +127,7 @@ AppController::AppController(QObject *parent)
     connect(&m_camera, &CameraWorker::runningChanged, this, [this](bool running) {
         m_cameraActive = running;
         if (!running) {
+            setScreenOffState(false);
             m_faceDetected = false;
             m_faceCount = 0;
             m_faceBoxes.clear();
@@ -137,6 +143,9 @@ AppController::AppController(QObject *parent)
             emit analysisUpdated();
         }
         emit cameraStateChanged();
+    });
+    connect(&m_camera, &CameraWorker::screenSleepChanged, this, [this](bool sleeping) {
+        setScreenOffState(sleeping);
     });
     connect(&m_camera, &CameraWorker::statusChanged, this, [this](const QString &status) {
         m_cameraStatusText = status;
@@ -170,6 +179,7 @@ AppController::~AppController()
 
 void AppController::shutdown()
 {
+    setScreenOffState(false);
     m_sync.stop();
     m_camera.stop();
     m_webServer.stop();
@@ -265,6 +275,52 @@ bool AppController::cameraActive() const
 QString AppController::cameraStatusText() const
 {
     return m_cameraStatusText;
+}
+
+bool AppController::kioskMode() const
+{
+    return qEnvironmentVariableIntValue("FACESENTINEL_KIOSK") == 1;
+}
+
+bool AppController::smartSleepEnabled() const
+{
+    return m_smartSleepEnabled;
+}
+
+void AppController::setSmartSleepEnabled(bool enabled)
+{
+    if (m_smartSleepEnabled == enabled) {
+        return;
+    }
+    m_smartSleepEnabled = enabled;
+    applyCameraSleepPolicy();
+    if (!enabled) {
+        wakeScreen();
+    }
+    savePersistedSettings();
+    emit settingsChanged();
+}
+
+int AppController::screenOffDelaySec() const
+{
+    return m_screenOffDelaySec;
+}
+
+void AppController::setScreenOffDelaySec(int sec)
+{
+    const int clamped = std::clamp(sec, 5, 300);
+    if (m_screenOffDelaySec == clamped) {
+        return;
+    }
+    m_screenOffDelaySec = clamped;
+    applyCameraSleepPolicy();
+    savePersistedSettings();
+    emit settingsChanged();
+}
+
+bool AppController::screenOff() const
+{
+    return m_screenOff;
 }
 
 int AppController::inferenceFpsLimit() const
@@ -469,6 +525,9 @@ QString AppController::deviceDirection() const
 
 QString AppController::activeDirection() const
 {
+    if (!m_identity.isPaired()) {
+        return m_activeDirection;
+    }
     const QString devDir = deviceDirection();
     if (devDir == QStringLiteral("IN") || devDir == QStringLiteral("OUT")) {
         return devDir;
@@ -491,7 +550,7 @@ void AppController::setActiveDirection(const QString &direction)
 
 bool AppController::canSwitchDirection() const
 {
-    return deviceDirection() == QStringLiteral("BOTH");
+    return !m_identity.isPaired() || deviceDirection() == QStringLiteral("BOTH");
 }
 
 QString AppController::pairingCode() const
@@ -666,11 +725,24 @@ void AppController::refreshDashboard()
 
 void AppController::toggleCamera()
 {
+    wakeScreen();
     if (m_camera.isRunning()) {
         m_camera.stop();
     } else {
         m_camera.start();
     }
+}
+
+void AppController::wakeScreen()
+{
+    m_camera.wakeFromSleep();
+    setScreenOffState(false);
+}
+
+void AppController::sleepScreenNow()
+{
+    m_camera.enterSleepNow();
+    setScreenOffState(true);
 }
 
 void AppController::reloadModels()
@@ -792,9 +864,11 @@ void AppController::onCameraAnalysisReady(bool faceFound,
         }
         m_liveLivenessStatus = QStringLiteral("NONE");
         m_liveEventType = QStringLiteral("NONE");
-        m_liveLivenessText = (inferenceMode == QStringLiteral("STANDBY"))
-            ? QStringLiteral("待机休眠 · 等待人员靠近")
-            : QStringLiteral("未检测到人脸");
+        m_liveLivenessText = (inferenceMode == QStringLiteral("SLEEP_SCREEN"))
+            ? QStringLiteral("已智能熄屏 · 停止识别")
+            : ((inferenceMode == QStringLiteral("STANDBY"))
+                ? QStringLiteral("待机休眠 · 等待人员靠近")
+                : QStringLiteral("未检测到人脸"));
         m_liveLivenessScore = 0.0;
         m_liveMatchedName.clear();
         m_liveSimilarity = 0.0;
@@ -1116,11 +1190,31 @@ void AppController::loadPersistedSettings()
     if (!savedBlockExit.isEmpty()) {
         m_curfewBlockExit = (savedBlockExit == QStringLiteral("1"));
     }
+    const QString savedSmartSleep = m_database.getStateValue(QStringLiteral("cfg_smart_sleep_enabled"));
+    if (!savedSmartSleep.isEmpty()) {
+        m_smartSleepEnabled = (savedSmartSleep != QStringLiteral("0"));
+    }
+    if (const int delay = m_database.getStateValue(QStringLiteral("cfg_screen_off_delay_sec")).toInt(&ok); ok) {
+        m_screenOffDelaySec = std::clamp(delay, 5, 300);
+    }
+    if (qEnvironmentVariableIsSet("FACESENTINEL_SCREEN_OFF_SEC")) {
+        bool envOk = false;
+        const int envSec = qEnvironmentVariableIntValue("FACESENTINEL_SCREEN_OFF_SEC", &envOk);
+        if (envOk) {
+            if (envSec <= 0) {
+                m_smartSleepEnabled = false;
+            } else {
+                m_smartSleepEnabled = true;
+                m_screenOffDelaySec = std::clamp(envSec, 5, 300);
+            }
+        }
+    }
 
     m_camera.setInferenceFpsLimit(m_inferenceFpsLimit);
     m_camera.setMatchThreshold(m_matchThreshold);
     m_engine.setLivenessThreshold(m_livenessThreshold);
     m_door.setDoorOpenTimeoutSec(m_doorOpenTimeoutSec);
+    applyCameraSleepPolicy();
 }
 
 void AppController::savePersistedSettings()
@@ -1136,6 +1230,34 @@ void AppController::savePersistedSettings()
     m_database.setStateValue(QStringLiteral("cfg_curfew_start"), m_curfewStart);
     m_database.setStateValue(QStringLiteral("cfg_curfew_end"), m_curfewEnd);
     m_database.setStateValue(QStringLiteral("cfg_curfew_block_exit"), m_curfewBlockExit ? QStringLiteral("1") : QStringLiteral("0"));
+    m_database.setStateValue(QStringLiteral("cfg_smart_sleep_enabled"), m_smartSleepEnabled ? QStringLiteral("1") : QStringLiteral("0"));
+    m_database.setStateValue(QStringLiteral("cfg_screen_off_delay_sec"), QString::number(m_screenOffDelaySec));
+}
+
+void AppController::setScreenOffState(bool off)
+{
+    if (m_screenOff != off) {
+        m_screenOff = off;
+        emit screenOffChanged();
+    }
+#ifdef Q_OS_LINUX
+    const QDir blDir(QStringLiteral("/sys/class/backlight"));
+    const QStringList entries = blDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+    for (const QString &entry : entries) {
+        const QByteArray path = blDir.filePath(entry + QStringLiteral("/bl_power")).toUtf8();
+        const int fd = ::open(path.constData(), O_WRONLY);
+        if (fd >= 0) {
+            const char val = off ? '1' : '0';
+            (void)::write(fd, &val, 1);
+            ::close(fd);
+        }
+    }
+#endif
+}
+
+void AppController::applyCameraSleepPolicy()
+{
+    m_camera.setScreenOffDelaySec(m_smartSleepEnabled ? m_screenOffDelaySec : 0);
 }
 
 void AppController::resetLivenessTracker()

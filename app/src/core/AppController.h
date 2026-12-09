@@ -43,6 +43,10 @@ class AppController : public QObject
 
     Q_PROPERTY(bool cameraActive READ cameraActive NOTIFY cameraStateChanged)
     Q_PROPERTY(QString cameraStatusText READ cameraStatusText NOTIFY cameraStateChanged)
+    Q_PROPERTY(bool kioskMode READ kioskMode CONSTANT)
+    Q_PROPERTY(bool smartSleepEnabled READ smartSleepEnabled WRITE setSmartSleepEnabled NOTIFY settingsChanged)
+    Q_PROPERTY(int screenOffDelaySec READ screenOffDelaySec WRITE setScreenOffDelaySec NOTIFY settingsChanged)
+    Q_PROPERTY(bool screenOff READ screenOff NOTIFY screenOffChanged)
     Q_PROPERTY(int inferenceFpsLimit READ inferenceFpsLimit WRITE setInferenceFpsLimit NOTIFY settingsChanged)
     Q_PROPERTY(int cpuThreadLimit READ cpuThreadLimit WRITE setCpuThreadLimit NOTIFY settingsChanged)
     Q_PROPERTY(double livenessThreshold READ livenessThreshold WRITE setLivenessThreshold NOTIFY settingsChanged)
@@ -120,6 +124,12 @@ public:
 
     bool cameraActive() const;
     QString cameraStatusText() const;
+    bool kioskMode() const;
+    bool smartSleepEnabled() const;
+    void setSmartSleepEnabled(bool enabled);
+    int screenOffDelaySec() const;
+    void setScreenOffDelaySec(int sec);
+    bool screenOff() const;
     int inferenceFpsLimit() const;
     void setInferenceFpsLimit(int fps);
     int cpuThreadLimit() const;
@@ -187,6 +197,8 @@ public:
 
     Q_INVOKABLE void refreshDashboard();
     Q_INVOKABLE void toggleCamera();
+    Q_INVOKABLE void wakeScreen();
+    Q_INVOKABLE void sleepScreenNow();
     Q_INVOKABLE void reloadModels();
     Q_INVOKABLE void syncNow();
     Q_INVOKABLE void flushOutboxNow();
@@ -204,6 +216,7 @@ signals:
     void stateChanged();
     void dataChanged();
     void cameraStateChanged();
+    void screenOffChanged();
     void settingsChanged();
     void syncStateChanged();
     void directionChanged();
@@ -242,6 +255,8 @@ private:
     void savePersistedSettings();
     void syncEngineEmbeddings();
     void resetLivenessTracker();
+    void setScreenOffState(bool off);
+    void applyCameraSleepPolicy();
     bool isWithinSchedule(const QString &scheduleJson, qint64 nowSec) const;
     QString saveSnapshotIfPossible(const QString &prefix);
 
@@ -256,6 +271,9 @@ private:
 
     bool m_cameraActive = false;
     QString m_cameraStatusText;
+    bool m_smartSleepEnabled = true;
+    int m_screenOffDelaySec = 15;
+    bool m_screenOff = false;
     QString m_activeDirection = QStringLiteral("IN");
     int m_inferenceFpsLimit = 8;
     double m_livenessThreshold = 0.52;

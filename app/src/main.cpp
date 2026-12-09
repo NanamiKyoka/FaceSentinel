@@ -42,12 +42,18 @@ void applyCliOverrides(const QStringList &args)
                 << "  --ws-port=<port>         Local diagnostic WebSocket port\n"
                 << "  --camera-source=<path>   Simulated image/video file path\n"
                 << "  --camera-backend=<name>  Camera backend (auto, libcamera, v4l2, gstreamer, dshow, sim)\n"
-                << "  --auto-camera            Start camera immediately at launch\n";
+                << "  --auto-camera            Start camera immediately at launch\n"
+                << "  --kiosk                  Use compact gate kiosk fullscreen UI\n"
+                << "  --screen-off-sec=<sec>   Smart screen-off idle delay in seconds (0=off)\n";
             std::exit(0);
         }
 
         if (arg == QStringLiteral("--auto-camera")) {
             qputenv("FACESENTINEL_AUTO_CAMERA", "1");
+            continue;
+        }
+        if (arg == QStringLiteral("--kiosk")) {
+            qputenv("FACESENTINEL_KIOSK", "1");
             continue;
         }
 
@@ -61,7 +67,8 @@ void applyCliOverrides(const QStringList &args)
             || setIfArg(arg, nextArg, QStringLiteral("--port"), "FACESENTINEL_PORT", consumedNext)
             || setIfArg(arg, nextArg, QStringLiteral("--ws-port"), "FACESENTINEL_WS_PORT", consumedNext)
             || setIfArg(arg, nextArg, QStringLiteral("--camera-source"), "FACESENTINEL_CAMERA_SOURCE", consumedNext)
-            || setIfArg(arg, nextArg, QStringLiteral("--camera-backend"), "FACESENTINEL_CAMERA_BACKEND", consumedNext)) {
+            || setIfArg(arg, nextArg, QStringLiteral("--camera-backend"), "FACESENTINEL_CAMERA_BACKEND", consumedNext)
+            || setIfArg(arg, nextArg, QStringLiteral("--screen-off-sec"), "FACESENTINEL_SCREEN_OFF_SEC", consumedNext)) {
             if (consumedNext) {
                 ++i;
             }

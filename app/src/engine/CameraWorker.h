@@ -33,6 +33,10 @@ public:
     int inferenceFpsLimit() const;
     void setMatchThreshold(double threshold);
     double matchThreshold() const;
+    void setScreenOffDelaySec(int delaySec);
+    int screenOffDelaySec() const;
+    void wakeFromSleep();
+    void enterSleepNow();
     void armCooldownHold(double cx, double cy, double w, double h, qint64 durationMs);
     void clearCooldownHold();
 
@@ -42,6 +46,7 @@ public:
 signals:
     void runningChanged(bool running);
     void statusChanged(const QString &statusText);
+    void screenSleepChanged(bool sleeping);
     void frameReady(const QImage &frame);
     void analysisReady(bool faceFound,
                        int faceCount,
