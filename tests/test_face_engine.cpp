@@ -206,11 +206,54 @@ private slots:
         QCOMPARE(gate.mode(), InferenceGate::Mode::SleepScreen);
         QCOMPARE(gate.evaluateTick(staticScene, t + 8000), InferenceGate::TickAction::SkipSleep);
 
+        cv::Mat globalLightJump(480, 640, CV_8UC3, cv::Scalar(160, 160, 160));
+        QCOMPARE(gate.evaluateTick(globalLightJump, t + 8100), InferenceGate::TickAction::SkipSleep);
+        QCOMPARE(gate.evaluateTick(globalLightJump, t + 8200), InferenceGate::TickAction::SkipSleep);
+        QCOMPARE(gate.mode(), InferenceGate::Mode::SleepScreen);
+
+        cv::Mat edgeMotion = staticScene.clone();
+        cv::rectangle(edgeMotion, cv::Rect(0, 0, 80, 80), cv::Scalar(240, 240, 240), cv::FILLED);
+        QCOMPARE(gate.evaluateTick(edgeMotion, t + 8300), InferenceGate::TickAction::SkipSleep);
+        QCOMPARE(gate.evaluateTick(edgeMotion, t + 8400), InferenceGate::TickAction::SkipSleep);
+        QCOMPARE(gate.mode(), InferenceGate::Mode::SleepScreen);
+
         cv::Mat motionScene = staticScene.clone();
         cv::rectangle(motionScene, cv::Rect(160, 100, 260, 260), cv::Scalar(240, 240, 240), cv::FILLED);
-        QCOMPARE(gate.evaluateTick(motionScene, t + 8200), InferenceGate::TickAction::SkipSleep);
-        QCOMPARE(gate.evaluateTick(motionScene, t + 8400), InferenceGate::TickAction::FullAnalyze);
+        QCOMPARE(gate.evaluateTick(motionScene, t + 8500), InferenceGate::TickAction::SkipSleep);
+        QCOMPARE(gate.evaluateTick(motionScene, t + 8600), InferenceGate::TickAction::WakeVerifyFace);
+        QCOMPARE(gate.mode(), InferenceGate::Mode::WakeVerify);
+        QVERIFY(gate.isScreenSleeping());
+
+        FaceEngine::DetectedFace lowScoreFace;
+        lowScoreFace.box = cv::Rect(220, 140, 90, 110);
+        lowScoreFace.score = 0.50f;
+        FaceEngine::DetectedFace tinyFace;
+        tinyFace.box = cv::Rect(220, 140, 20, 20);
+        tinyFace.score = 0.90f;
+
+        QVERIFY(!gate.onWakeVerifyResult(motionScene, {}, 640, 480, t + 8650));
+        QCOMPARE(gate.mode(), InferenceGate::Mode::WakeVerify);
+        QVERIFY(!gate.onWakeVerifyResult(motionScene, {lowScoreFace}, 640, 480, t + 8700));
+        QCOMPARE(gate.mode(), InferenceGate::Mode::WakeVerify);
+        QVERIFY(!gate.onWakeVerifyResult(motionScene, {tinyFace}, 640, 480, t + 8750));
+        QCOMPARE(gate.mode(), InferenceGate::Mode::SleepScreen);
+        QVERIFY(gate.isScreenSleeping());
+
+        QCOMPARE(gate.evaluateTick(motionScene, t + 9000), InferenceGate::TickAction::SkipSleep);
+        QCOMPARE(gate.evaluateTick(staticScene, t + 9100), InferenceGate::TickAction::SkipSleep);
+        QCOMPARE(gate.mode(), InferenceGate::Mode::SleepScreen);
+
+        const qint64 afterCooldown = t + 8750 + InferenceGate::kWakeVerifyCooldownMs + 100;
+        QCOMPARE(gate.evaluateTick(motionScene, afterCooldown), InferenceGate::TickAction::SkipSleep);
+        QCOMPARE(gate.evaluateTick(motionScene, afterCooldown + 100), InferenceGate::TickAction::WakeVerifyFace);
+        QCOMPARE(gate.mode(), InferenceGate::Mode::WakeVerify);
+
+        FaceEngine::DetectedFace validFace;
+        validFace.box = cv::Rect(220, 140, 90, 110);
+        validFace.score = 0.85f;
+        QVERIFY(gate.onWakeVerifyResult(motionScene, {validFace}, 640, 480, afterCooldown + 150));
         QCOMPARE(gate.mode(), InferenceGate::Mode::Active);
+        QVERIFY(!gate.isScreenSleeping());
     }
 };
 

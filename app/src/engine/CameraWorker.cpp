@@ -455,6 +455,7 @@ bool CameraWorker::openCamera(cv::VideoCapture &cap,
 #ifdef Q_OS_LINUX
     const int reqW = hasCustomSize ? envW : 1280;
     const int reqH = hasCustomSize ? envH : 960;
+    const int captureFps = fpsOk ? std::clamp(envFps, 1, 30) : 15;
 
     const bool preferV4l2 = (qEnvironmentVariable("FACESENTINEL_PREFER_V4L2", QStringLiteral("0")) == QStringLiteral("1"))
         || (backend == QStringLiteral("v4l2"))
@@ -473,22 +474,46 @@ bool CameraWorker::openCamera(cv::VideoCapture &cap,
         if (hasImx219 && (!hasCustomSize || (reqW * 3 == reqH * 4))) {
             libcamPipes << QStringLiteral("libcamerasrc ! video/x-raw,format=NV12,width=3280,height=2464 ! "
                                           "videoscale method=1 ! video/x-raw,format=NV12,width=%1,height=%2 ! "
-                                          "videoconvert ! video/x-raw,format=BGR ! appsink drop=1 sync=false")
+                                          "videoconvert ! video/x-raw,format=BGR ! appsink max-buffers=1 drop=true sync=false")
                                .arg(reqW)
                                .arg(reqH);
         }
+        if (!hasImx219) {
+            libcamPipes << QStringLiteral("libcamerasrc ! video/x-raw,format=BGR,width=%1,height=%2,framerate=%3/1 ! "
+                                          "appsink max-buffers=1 drop=true sync=false")
+                               .arg(reqW)
+                               .arg(reqH)
+                               .arg(captureFps)
+                        << QStringLiteral("libcamerasrc ! video/x-raw,format=BGR,width=%1,height=%2 ! "
+                                          "videorate drop-only=true ! video/x-raw,format=BGR,framerate=%3/1 ! "
+                                          "appsink max-buffers=1 drop=true sync=false")
+                               .arg(reqW)
+                               .arg(reqH)
+                               .arg(captureFps)
+                        << QStringLiteral("libcamerasrc ! video/x-raw,format=NV12,width=%1,height=%2,framerate=%3/1 ! "
+                                          "videoconvert ! video/x-raw,format=BGR ! appsink max-buffers=1 drop=true sync=false")
+                               .arg(reqW)
+                               .arg(reqH)
+                               .arg(captureFps)
+                        << QStringLiteral("libcamerasrc ! video/x-raw,format=NV12,width=%1,height=%2 ! "
+                                          "videorate drop-only=true ! video/x-raw,format=NV12,framerate=%3/1 ! "
+                                          "videoconvert ! video/x-raw,format=BGR ! appsink max-buffers=1 drop=true sync=false")
+                               .arg(reqW)
+                               .arg(reqH)
+                               .arg(captureFps);
+        }
         libcamPipes << QStringLiteral("libcamerasrc ! video/x-raw,format=NV12,width=%1,height=%2 ! "
-                                      "videoconvert ! video/x-raw,format=BGR ! appsink drop=1 sync=false")
+                                      "videoconvert ! video/x-raw,format=BGR ! appsink max-buffers=1 drop=true sync=false")
                            .arg(reqW)
                            .arg(reqH);
         if (reqW != 1280 || reqH != 960) {
             libcamPipes << QStringLiteral("libcamerasrc ! video/x-raw,format=NV12,width=1280,height=960 ! "
-                                          "videoconvert ! video/x-raw,format=BGR ! appsink drop=1 sync=false");
+                                          "videoconvert ! video/x-raw,format=BGR ! appsink max-buffers=1 drop=true sync=false");
         }
         libcamPipes << QStringLiteral("libcamerasrc ! video/x-raw,format=NV12,width=1280,height=720 ! "
-                                      "videoconvert ! video/x-raw,format=BGR ! appsink drop=1 sync=false")
+                                      "videoconvert ! video/x-raw,format=BGR ! appsink max-buffers=1 drop=true sync=false")
                     << QStringLiteral("libcamerasrc ! video/x-raw,format=NV12 ! "
-                                      "videoconvert ! video/x-raw,format=BGR ! appsink drop=1 sync=false");
+                                      "videoconvert ! video/x-raw,format=BGR ! appsink max-buffers=1 drop=true sync=false");
         for (const QString &pipe : libcamPipes) {
             if (cap.open(pipe.toStdString(), cv::CAP_GSTREAMER)) {
                 isHardwareIspManagedOut = true;
@@ -526,27 +551,27 @@ bool CameraWorker::openCamera(cv::VideoCapture &cap,
     if (backend == QStringLiteral("auto") || backend == QStringLiteral("gstreamer")) {
         QStringList pipes;
         pipes << QStringLiteral("v4l2src device=%1 ! video/x-raw,format=YUY2,width=%2,height=%3 ! "
-                                "videoconvert ! video/x-raw,format=BGR ! appsink drop=1 sync=false")
+                                "videoconvert ! video/x-raw,format=BGR ! appsink max-buffers=1 drop=true sync=false")
                      .arg(videoDev)
                      .arg(reqW)
                      .arg(reqH)
               << QStringLiteral("v4l2src device=%1 ! image/jpeg,width=%2,height=%3 ! jpegdec ! "
-                                "videoconvert ! video/x-raw,format=BGR ! appsink drop=1 sync=false")
+                                "videoconvert ! video/x-raw,format=BGR ! appsink max-buffers=1 drop=true sync=false")
                      .arg(videoDev)
                      .arg(reqW)
                      .arg(reqH);
         if (reqW != 1280 || reqH != 960) {
             pipes << QStringLiteral("v4l2src device=%1 ! video/x-raw,format=YUY2,width=1280,height=960 ! "
-                                    "videoconvert ! video/x-raw,format=BGR ! appsink drop=1 sync=false")
+                                    "videoconvert ! video/x-raw,format=BGR ! appsink max-buffers=1 drop=true sync=false")
                          .arg(videoDev);
         }
         pipes << QStringLiteral("v4l2src device=%1 ! video/x-raw,format=YUY2 ! "
-                                "videoconvert ! video/x-raw,format=BGR ! appsink drop=1 sync=false").arg(videoDev)
-              << QStringLiteral("v4l2src device=%1 ! videoconvert ! video/x-raw,format=BGR ! appsink drop=1 sync=false").arg(videoDev)
+                                "videoconvert ! video/x-raw,format=BGR ! appsink max-buffers=1 drop=true sync=false").arg(videoDev)
+              << QStringLiteral("v4l2src device=%1 ! videoconvert ! video/x-raw,format=BGR ! appsink max-buffers=1 drop=true sync=false").arg(videoDev)
               << QStringLiteral("v4l2src device=%1 ! video/x-raw,format=YUY2,width=1280,height=720 ! "
-                                "videoconvert ! video/x-raw,format=BGR ! appsink drop=1 sync=false").arg(videoDev)
+                                "videoconvert ! video/x-raw,format=BGR ! appsink max-buffers=1 drop=true sync=false").arg(videoDev)
               << QStringLiteral("v4l2src device=%1 ! video/x-raw,format=YUY2,width=1920,height=1080 ! "
-                                "videoconvert ! video/x-raw,format=BGR ! appsink drop=1 sync=false").arg(videoDev);
+                                "videoconvert ! video/x-raw,format=BGR ! appsink max-buffers=1 drop=true sync=false").arg(videoDev);
         for (const QString &pipe : pipes) {
             if (cap.open(pipe.toStdString(), cv::CAP_GSTREAMER)) {
                 const int actualW = static_cast<int>(cap.get(cv::CAP_PROP_FRAME_WIDTH));
@@ -662,7 +687,8 @@ void CameraWorker::runLoop()
             }
         }
 
-        if (m_gate.isSleepScreen()) {
+        bool forceAnalyzeThisFrame = false;
+        if (m_gate.isScreenSleeping()) {
             const qint64 nowMs = steadyNowMs();
             const InferenceGate::TickAction sleepAction = m_gate.evaluateTick(frame, nowMs);
             if (sleepAction == InferenceGate::TickAction::SkipSleep) {
@@ -676,10 +702,24 @@ void CameraWorker::runLoop()
                         QString(), QString(), QString(), 0, 0, QString(), 0.0, 0.0,
                         QStringLiteral("SLEEP_SCREEN"));
                 }
-                std::this_thread::sleep_for(std::chrono::milliseconds(180));
+                std::this_thread::sleep_for(std::chrono::milliseconds(300));
                 continue;
             }
-            if (wasSleeping) {
+            if (sleepAction == InferenceGate::TickAction::WakeVerifyFace) {
+                std::vector<FaceEngine::DetectedFace> detected;
+                if (m_engine) {
+                    m_engine->detectAllFaces(frame, detected, 320);
+                }
+                if (!m_gate.onWakeVerifyResult(frame, detected, frame.cols, frame.rows, nowMs)) {
+                    const int sleepMs = (m_gate.mode() == InferenceGate::Mode::WakeVerify) ? 60 : 300;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(sleepMs));
+                    continue;
+                }
+                wasSleeping = false;
+                wasStandby = false;
+                forceAnalyzeThisFrame = true;
+                emit screenSleepChanged(false);
+            } else if (wasSleeping) {
                 wasSleeping = false;
                 emit screenSleepChanged(false);
             }
@@ -720,7 +760,7 @@ void CameraWorker::runLoop()
         emit frameReady(qimg.copy());
 
         const qint64 minIntervalMs = std::max<qint64>(30, 1000 / std::max(1, m_inferenceFpsLimit.load()));
-        if (m_engine && inferTimer.elapsed() >= minIntervalMs) {
+        if (m_engine && (forceAnalyzeThisFrame || inferTimer.elapsed() >= minIntervalMs)) {
             inferTimer.restart();
             const qint64 nowMs = steadyNowMs();
             const double fw = static_cast<double>(activeFrame->cols);

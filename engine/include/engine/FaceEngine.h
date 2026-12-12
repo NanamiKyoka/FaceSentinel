@@ -109,7 +109,7 @@ public:
     void setDatabaseEmbeddings(std::vector<StoredFace> faces);
     int loadedEmbeddingCount() const;
 
-    bool detectAllFaces(const cv::Mat &frameBgr, std::vector<DetectedFace> &facesOut);
+    bool detectAllFaces(const cv::Mat &frameBgr, std::vector<DetectedFace> &facesOut, int maxWidth = 480);
     bool detectLargestFace(const cv::Mat &frameBgr, cv::Mat &faceRowOut, cv::Rect &boxOut, float &scoreOut);
     FaceQuality evaluateFaceQuality(const cv::Mat &frameBgr,
                                     const cv::Mat &faceRow,

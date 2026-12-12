@@ -187,7 +187,7 @@ int FaceEngine::loadedEmbeddingCount() const
     return static_cast<int>(m_storedFaces.size());
 }
 
-bool FaceEngine::detectAllFaces(const cv::Mat &frameBgr, std::vector<DetectedFace> &facesOut)
+bool FaceEngine::detectAllFaces(const cv::Mat &frameBgr, std::vector<DetectedFace> &facesOut, int maxWidth)
 {
     facesOut.clear();
     if (!m_detectorReady || frameBgr.empty()) {
@@ -199,13 +199,13 @@ bool FaceEngine::detectAllFaces(const cv::Mat &frameBgr, std::vector<DetectedFac
         return false;
     }
 
-    constexpr int kDetectMaxWidth = 480;
+    const int detectMaxWidth = std::clamp(maxWidth, 160, 1280);
     float scale = 1.0f;
     cv::Mat detectImg = frameBgr;
-    if (frameBgr.cols > kDetectMaxWidth) {
-        scale = static_cast<float>(kDetectMaxWidth) / static_cast<float>(frameBgr.cols);
+    if (frameBgr.cols > detectMaxWidth) {
+        scale = static_cast<float>(detectMaxWidth) / static_cast<float>(frameBgr.cols);
         const int scaledH = std::max(1, static_cast<int>(std::lround(frameBgr.rows * scale)));
-        cv::resize(frameBgr, detectImg, cv::Size(kDetectMaxWidth, scaledH), 0, 0, cv::INTER_LINEAR);
+        cv::resize(frameBgr, detectImg, cv::Size(detectMaxWidth, scaledH), 0, 0, cv::INTER_LINEAR);
     }
 
     cv::Mat faces;
