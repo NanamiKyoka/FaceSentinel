@@ -287,3 +287,136 @@ func TestIsCompatibleArchAndDefaultHealthEndpoint(t *testing.T) {
 		t.Fatalf("unexpected explicit health url: %s", got)
 	}
 }
+
+func TestResolveAppReleaseTarget(t *testing.T) {
+	flatDir := filepath.Join(t.TempDir(), "flat")
+	if err := os.MkdirAll(filepath.Join(flatDir, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(flatDir, "bin", "facesentinel_app"), []byte("app"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got, err := resolveAppReleaseTarget(flatDir)
+	if err != nil || got != flatDir {
+		t.Fatalf("expected flat dir %s, got %s err=%v", flatDir, got, err)
+	}
+
+	nestedRoot := filepath.Join(t.TempDir(), "nested")
+	nestedPkg := filepath.Join(nestedRoot, "facesentinel-edge-linux-arm64")
+	if err := os.MkdirAll(filepath.Join(nestedPkg, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nestedPkg, "bin", "facesentinel_app"), []byte("app"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got, err = resolveAppReleaseTarget(nestedRoot)
+	if err != nil || got != nestedPkg {
+		t.Fatalf("expected nested dir %s, got %s err=%v", nestedPkg, got, err)
+	}
+
+	emptyDir := filepath.Join(t.TempDir(), "empty")
+	if err := os.MkdirAll(emptyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolveAppReleaseTarget(emptyDir); err == nil {
+		t.Fatalf("expected error for missing bin/facesentinel_app")
+	}
+}
+
+func TestApplyManifestAppNestedRootAndMissingBin(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink test requires posix symlink permissions")
+	}
+
+	baseDir := t.TempDir()
+	dataDir := filepath.Join(baseDir, "data")
+	_ = os.MkdirAll(dataDir, 0o755)
+	prevDir := filepath.Join(baseDir, "releases", "app-0.2.0")
+	_ = os.MkdirAll(filepath.Join(prevDir, "bin"), 0o755)
+	currentLink := filepath.Join(baseDir, "current")
+	if err := os.Symlink(prevDir, currentLink); err != nil {
+		t.Fatal(err)
+	}
+
+	nestedArc, nestedSha, nestedSig, nestedPub := buildSignedTarGzFiles(t, map[string]string{
+		"facesentinel-edge-linux-arm64/bin/facesentinel_app": "app-v0.4.0",
+	})
+	badArc, badSha, badSig, badPub := buildSignedTarGzFiles(t, map[string]string{
+		"README.txt": "missing binary",
+	})
+
+	var reported []string
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/manifest/nested":
+			m := OtaManifest{
+				ReleaseID:    "rel-nested",
+				TaskUUID:     "task-n1",
+				ArtifactType: "APP",
+				Version:      "0.4.0",
+				DownloadURL:  "/files/nested",
+				SHA256:       nestedSha,
+				Ed25519Sig:   nestedSig,
+				Ed25519Pub:   nestedPub,
+			}
+			m.HealthCheck.Endpoint = srv.URL + "/health"
+			m.HealthCheck.TimeoutSec = 2
+			m.HealthCheck.RequireEngine = true
+			_ = json.NewEncoder(w).Encode(m)
+		case "/files/nested":
+			_, _ = w.Write(nestedArc)
+		case "/manifest/bad":
+			m := OtaManifest{
+				ReleaseID:    "rel-bad",
+				TaskUUID:     "task-b1",
+				ArtifactType: "APP",
+				Version:      "0.4.1",
+				DownloadURL:  "/files/bad",
+				SHA256:       badSha,
+				Ed25519Sig:   badSig,
+				Ed25519Pub:   badPub,
+			}
+			m.HealthCheck.Endpoint = srv.URL + "/health"
+			m.HealthCheck.TimeoutSec = 2
+			_ = json.NewEncoder(w).Encode(m)
+		case "/files/bad":
+			_, _ = w.Write(badArc)
+		case "/health":
+			_, _ = w.Write([]byte(`{"status":"ok","db_ready":true,"detector_ready":true,"recognizer_ready":true}`))
+		case "/api/v1/edge/ota/report":
+			var body struct {
+				Status string `json:"status"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			reported = append(reported, body.Status)
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer srv.Close()
+
+	u := NewUpdater(baseDir, dataDir, "facesentinel-app")
+	u.restartService = func(string) error { return nil }
+	cfg := &DeviceConfig{DeviceID: "dev-1", DeviceToken: "tok-1", HubURL: srv.URL}
+
+	if err := u.ApplyManifest(context.Background(), cfg, "/manifest/nested"); err != nil {
+		t.Fatalf("expected nested APP rollout to succeed, got: %v", err)
+	}
+	expectedTarget := filepath.Join(baseDir, "releases", "app-0.4.0", "facesentinel-edge-linux-arm64")
+	finalTarget, _ := os.Readlink(currentLink)
+	if finalTarget != expectedTarget {
+		t.Fatalf("expected symlink %s, got %s", expectedTarget, finalTarget)
+	}
+
+	reported = nil
+	if err := u.ApplyManifest(context.Background(), cfg, "/manifest/bad"); err == nil {
+		t.Fatalf("expected error for missing facesentinel_app")
+	}
+	afterBadTarget, _ := os.Readlink(currentLink)
+	if afterBadTarget != expectedTarget {
+		t.Fatalf("expected current symlink unchanged (%s), got %s", expectedTarget, afterBadTarget)
+	}
+	if !strings.Contains(strings.Join(reported, ","), "FAILED") {
+		t.Fatalf("expected FAILED report, got: %v", reported)
+	}
+}

@@ -8,6 +8,7 @@ WorkingDirectory=/opt/facesentinel
 Environment=FACESENTINEL_BASE_DIR=/opt/facesentinel
 Environment=FACESENTINEL_DATA_DIR=/opt/facesentinel/data
 Environment=FACESENTINEL_SERVICE=facesentinel-app
+EnvironmentFile=-/opt/facesentinel/data/edge.env
 ExecStart=/opt/facesentinel/bin/facesentinel-updater
 TimeoutStopSec=10
 Restart=always

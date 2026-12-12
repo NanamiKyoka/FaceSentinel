@@ -34,6 +34,8 @@ type DeviceConfig struct {
 	DeviceToken string `json:"device_token"`
 	HubURL      string `json:"hub_url"`
 	MQTTBroker  string `json:"mqtt_broker"`
+	MQTTUser    string `json:"mqtt_user"`
+	MQTTPass    string `json:"mqtt_pass"`
 }
 
 type OtaManifest struct {
@@ -421,6 +423,23 @@ func restoreCfgBackup(backups []cfgBackupEntry) {
 	}
 }
 
+func resolveAppReleaseTarget(releaseDir string) (string, error) {
+	if fileExists(filepath.Join(releaseDir, "bin", "facesentinel_app")) {
+		return releaseDir, nil
+	}
+	entries, err := os.ReadDir(releaseDir)
+	if err != nil {
+		return "", err
+	}
+	if len(entries) == 1 && entries[0].IsDir() {
+		sub := filepath.Join(releaseDir, entries[0].Name())
+		if fileExists(filepath.Join(sub, "bin", "facesentinel_app")) {
+			return sub, nil
+		}
+	}
+	return "", errors.New("app package missing bin/facesentinel_app")
+}
+
 func (u *Updater) ApplyManifest(ctx context.Context, cfg *DeviceConfig, manifestURL string) error {
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -461,8 +480,13 @@ func (u *Updater) ApplyManifest(ctx context.Context, cfg *DeviceConfig, manifest
 	var rollbackFn func()
 	switch artifactType {
 	case "APP":
+		appTarget, resolveErr := resolveAppReleaseTarget(releaseDir)
+		if resolveErr != nil {
+			u.reportStatus(cfg, m.TaskUUID, m.ReleaseID, "FAILED", m.Version, resolveErr.Error())
+			return resolveErr
+		}
 		currentLink := filepath.Join(u.baseDir, "current")
-		prevTarget, swapErr := AtomicSymlinkSwap(currentLink, releaseDir)
+		prevTarget, swapErr := AtomicSymlinkSwap(currentLink, appTarget)
 		if swapErr != nil {
 			u.reportStatus(cfg, m.TaskUUID, m.ReleaseID, "FAILED", m.Version, swapErr.Error())
 			return swapErr
@@ -567,13 +591,15 @@ func main() {
 	defer cancel()
 
 	var cfg *DeviceConfig
-	for {
+	for attempt := 0; ; attempt++ {
 		var err error
 		cfg, err = u.loadDeviceConfig()
 		if err == nil {
 			break
 		}
-		log.Printf("waiting for device pairing config (%v)...", err)
+		if attempt == 0 || attempt%12 == 0 {
+			log.Printf("waiting for device pairing config (%v)...", err)
+		}
 		select {
 		case <-ctx.Done():
 			return
@@ -587,9 +613,15 @@ func main() {
 		SetClientID("fs-updater-" + cfg.DeviceID).
 		SetAutoReconnect(true).
 		SetConnectRetry(true)
-	if mqttUser := os.Getenv("FACESENTINEL_MQTT_USER"); mqttUser != "" {
+	mqttUser := os.Getenv("FACESENTINEL_MQTT_USER")
+	mqttPass := os.Getenv("FACESENTINEL_MQTT_PASS")
+	if mqttUser == "" {
+		mqttUser = cfg.MQTTUser
+		mqttPass = cfg.MQTTPass
+	}
+	if mqttUser != "" {
 		opts.SetUsername(mqttUser)
-		opts.SetPassword(os.Getenv("FACESENTINEL_MQTT_PASS"))
+		opts.SetPassword(mqttPass)
 	}
 	opts.SetOnConnectHandler(func(c pahomqtt.Client) {
 			c.Subscribe(cmdTopic, 1, func(_ pahomqtt.Client, msg pahomqtt.Message) {
