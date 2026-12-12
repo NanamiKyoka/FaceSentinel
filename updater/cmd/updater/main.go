@@ -38,6 +38,15 @@ type DeviceConfig struct {
 	MQTTPass    string `json:"mqtt_pass"`
 }
 
+func (c DeviceConfig) equal(other DeviceConfig) bool {
+	return c.DeviceID == other.DeviceID &&
+		c.DeviceToken == other.DeviceToken &&
+		c.HubURL == other.HubURL &&
+		c.MQTTBroker == other.MQTTBroker &&
+		c.MQTTUser == other.MQTTUser &&
+		c.MQTTPass == other.MQTTPass
+}
+
 type OtaManifest struct {
 	ReleaseID            string `json:"release_id"`
 	TaskUUID             string `json:"task_uuid"`
@@ -580,6 +589,26 @@ func envOr(k, fallback string) string {
 	return fallback
 }
 
+func watchConfigChanges(ctx context.Context, interval time.Duration, current DeviceConfig, loadFn func() (*DeviceConfig, error)) (*DeviceConfig, bool) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, false
+		case <-ticker.C:
+			next, err := loadFn()
+			if err != nil {
+				return nil, true
+			}
+			if next != nil && !current.equal(*next) {
+				return next, false
+			}
+		}
+	}
+}
+
 func main() {
 	baseDir := envOr("FACESENTINEL_BASE_DIR", "/opt/facesentinel")
 	dataDir := envOr("FACESENTINEL_DATA_DIR", filepath.Join(baseDir, "data"))
@@ -590,40 +619,44 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 
-	var cfg *DeviceConfig
-	for attempt := 0; ; attempt++ {
-		var err error
-		cfg, err = u.loadDeviceConfig()
-		if err == nil {
-			break
+	var pendingCfg *DeviceConfig
+	for ctx.Err() == nil {
+		cfg := pendingCfg
+		pendingCfg = nil
+		for attempt := 0; cfg == nil; attempt++ {
+			loaded, err := u.loadDeviceConfig()
+			if err == nil {
+				cfg = loaded
+				break
+			}
+			if attempt == 0 || attempt%12 == 0 {
+				log.Printf("waiting for device pairing config (%v)...", err)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(5 * time.Second):
+			}
 		}
-		if attempt == 0 || attempt%12 == 0 {
-			log.Printf("waiting for device pairing config (%v)...", err)
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(5 * time.Second):
-		}
-	}
 
-	cmdTopic := fmt.Sprintf("campus/edge/%s/cmd", cfg.DeviceID)
-	opts := pahomqtt.NewClientOptions().
-		AddBroker(cfg.MQTTBroker).
-		SetClientID("fs-updater-" + cfg.DeviceID).
-		SetAutoReconnect(true).
-		SetConnectRetry(true)
-	mqttUser := os.Getenv("FACESENTINEL_MQTT_USER")
-	mqttPass := os.Getenv("FACESENTINEL_MQTT_PASS")
-	if mqttUser == "" {
-		mqttUser = cfg.MQTTUser
-		mqttPass = cfg.MQTTPass
-	}
-	if mqttUser != "" {
-		opts.SetUsername(mqttUser)
-		opts.SetPassword(mqttPass)
-	}
-	opts.SetOnConnectHandler(func(c pahomqtt.Client) {
+		cfgSnapshot := *cfg
+		cmdTopic := fmt.Sprintf("campus/edge/%s/cmd", cfgSnapshot.DeviceID)
+		opts := pahomqtt.NewClientOptions().
+			AddBroker(cfgSnapshot.MQTTBroker).
+			SetClientID("fs-updater-" + cfgSnapshot.DeviceID).
+			SetAutoReconnect(true).
+			SetConnectRetry(true)
+		mqttUser := os.Getenv("FACESENTINEL_MQTT_USER")
+		mqttPass := os.Getenv("FACESENTINEL_MQTT_PASS")
+		if mqttUser == "" {
+			mqttUser = cfgSnapshot.MQTTUser
+			mqttPass = cfgSnapshot.MQTTPass
+		}
+		if mqttUser != "" {
+			opts.SetUsername(mqttUser)
+			opts.SetPassword(mqttPass)
+		}
+		opts.SetOnConnectHandler(func(c pahomqtt.Client) {
 			c.Subscribe(cmdTopic, 1, func(_ pahomqtt.Client, msg pahomqtt.Message) {
 				var cmd EdgeCommand
 				if json.Unmarshal(msg.Payload(), &cmd) != nil {
@@ -639,29 +672,42 @@ func main() {
 				if manifestURL == "" {
 					return
 				}
-				go func() {
-					if err := u.ApplyManifest(ctx, cfg, manifestURL); err != nil {
+				go func(activeCfg DeviceConfig) {
+					if err := u.ApplyManifest(ctx, &activeCfg, manifestURL); err != nil {
 						log.Printf("ota apply failed: %v", err)
 					} else {
 						log.Printf("ota apply succeeded: %s", manifestURL)
 					}
-				}()
+				}(cfgSnapshot)
 			})
 		})
 
-	client := pahomqtt.NewClient(opts)
-	tok := client.Connect()
-	select {
-	case <-ctx.Done():
-		client.Disconnect(100)
-		return
-	case <-tok.Done():
-		if tok.Error() != nil {
-			log.Printf("mqtt initial connect warning (retrying in background): %v", tok.Error())
+		client := pahomqtt.NewClient(opts)
+		tok := client.Connect()
+		select {
+		case <-ctx.Done():
+			client.Disconnect(100)
+			return
+		case <-tok.Done():
+			if tok.Error() != nil {
+				log.Printf("mqtt initial connect warning (retrying in background): %v", tok.Error())
+			}
+		}
+
+		log.Printf("facesentinel-updater listening for OTA on %s", cmdTopic)
+		nextCfg, unpaired := watchConfigChanges(ctx, 5*time.Second, cfgSnapshot, u.loadDeviceConfig)
+		client.Disconnect(250)
+
+		if ctx.Err() != nil {
+			return
+		}
+		if unpaired {
+			log.Printf("device unpaired or config incomplete, returning to wait state")
+			continue
+		}
+		if nextCfg != nil {
+			log.Printf("device config changed, reloading MQTT session")
+			pendingCfg = nextCfg
 		}
 	}
-	defer client.Disconnect(250)
-
-	log.Printf("facesentinel-updater listening for OTA on %s", cmdTopic)
-	<-ctx.Done()
 }

@@ -11,13 +11,16 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func buildSignedTarGzFiles(t *testing.T, files map[string]string) ([]byte, string, string, string) {
@@ -418,5 +421,46 @@ func TestApplyManifestAppNestedRootAndMissingBin(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(reported, ","), "FAILED") {
 		t.Fatalf("expected FAILED report, got: %v", reported)
+	}
+}
+
+func TestWatchConfigChanges(t *testing.T) {
+	base := DeviceConfig{
+		DeviceID:    "dev-1",
+		DeviceToken: "tok-1",
+		HubURL:      "http://100.96.0.105:8080",
+		MQTTBroker:  "tcp://100.96.0.105:1883",
+	}
+
+	var calls atomic.Int32
+	next, unpaired := watchConfigChanges(context.Background(), 5*time.Millisecond, base, func() (*DeviceConfig, error) {
+		if calls.Add(1) < 3 {
+			cp := base
+			return &cp, nil
+		}
+		changed := base
+		changed.DeviceID = "dev-2"
+		changed.MQTTBroker = "tcp://100.96.0.106:1883"
+		return &changed, nil
+	})
+	if unpaired || next == nil || next.DeviceID != "dev-2" {
+		t.Fatalf("expected reloaded config dev-2, got next=%v unpaired=%v", next, unpaired)
+	}
+
+	next, unpaired = watchConfigChanges(context.Background(), 5*time.Millisecond, base, func() (*DeviceConfig, error) {
+		return nil, errors.New("incomplete device.json")
+	})
+	if !unpaired || next != nil {
+		t.Fatalf("expected unpaired=true on load error, got next=%v unpaired=%v", next, unpaired)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	next, unpaired = watchConfigChanges(ctx, 5*time.Millisecond, base, func() (*DeviceConfig, error) {
+		cp := base
+		return &cp, nil
+	})
+	if unpaired || next != nil {
+		t.Fatalf("expected nil/false on context cancel, got next=%v unpaired=%v", next, unpaired)
 	}
 }
