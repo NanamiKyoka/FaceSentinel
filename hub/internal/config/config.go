@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 type Config struct {
@@ -14,6 +15,7 @@ type Config struct {
 	MQTTPassword     string
 	ExtractorURL     string
 	JWTSecret        string
+	StrictSecurity   bool
 	StorageDir       string
 	DefaultAdminUser string
 	DefaultAdminPass string
@@ -33,7 +35,8 @@ func Load() Config {
 		MQTTUsername:     envOr("HUB_MQTT_USER", ""),
 		MQTTPassword:     envOr("HUB_MQTT_PASS", ""),
 		ExtractorURL:     envOr("HUB_EXTRACTOR_URL", "http://127.0.0.1:9001"),
-		JWTSecret:        envOr("HUB_JWT_SECRET", "facesentinel-dev-jwt-secret-change-in-prod"),
+		JWTSecret:        os.Getenv("HUB_JWT_SECRET"),
+		StrictSecurity:   envBool("HUB_STRICT_SECURITY"),
 		StorageDir:       storageDir,
 		DefaultAdminUser: envOr("HUB_ADMIN_USER", "admin"),
 		DefaultAdminPass: envOr("HUB_ADMIN_PASS", "facesentinel123"),
@@ -49,4 +52,9 @@ func envOr(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+func envBool(key string) bool {
+	v := strings.TrimSpace(strings.ToLower(os.Getenv(key)))
+	return v == "1" || v == "true" || v == "yes" || v == "on"
 }

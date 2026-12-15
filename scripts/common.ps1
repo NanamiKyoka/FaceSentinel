@@ -16,8 +16,7 @@ function Resolve-QtPrefixDir {
         return Split-Path -Parent (Split-Path -Parent $qmake.Source)
     }
 
-    $roots = @("C:\Qt", "D:\Qt", "E:\ProgramFiles\Qt", "C:\Program Files\Qt")
-    foreach ($r in $roots) {
+    foreach ($r in @("C:\Qt", "D:\Qt")) {
         if (-not (Test-Path $r)) { continue }
         $found = Get-ChildItem -Path $r -Directory -ErrorAction SilentlyContinue |
             Where-Object { $_.Name -match '^6\.' } |
@@ -40,35 +39,35 @@ function Resolve-VcpkgInstalledDir {
         $p = Join-Path $env:VCPKG_ROOT "installed\$Triplet"
         if (Test-Path $p) { return $p }
     }
-    $candidates = @(
+    $vcpkgCmd = Get-Command vcpkg -ErrorAction SilentlyContinue
+    if ($vcpkgCmd) {
+        $p = Join-Path (Split-Path -Parent $vcpkgCmd.Source) "installed\$Triplet"
+        if (Test-Path $p) { return $p }
+    }
+    return Resolve-FirstExistingPath @(
         "C:\vcpkg\installed\$Triplet",
         "D:\vcpkg\installed\$Triplet",
-        "E:\ProgramFiles\vcpkg\installed\$Triplet",
         "$env:USERPROFILE\vcpkg\installed\$Triplet"
     )
-    return Resolve-FirstExistingPath $candidates
 }
 
 function Resolve-CMakeExe {
     if ($env:CMAKE_EXE -and (Test-Path $env:CMAKE_EXE)) { return $env:CMAKE_EXE }
     $cmd = Get-Command cmake -ErrorAction SilentlyContinue
     if ($cmd) { return $cmd.Source }
-    $candidates = @(
+    return Resolve-FirstExistingPath @(
         "C:\Program Files\CMake\bin\cmake.exe",
-        "E:\ProgramFiles\Qt\Tools\CMake_64\bin\cmake.exe",
         "C:\Qt\Tools\CMake_64\bin\cmake.exe"
     )
-    return Resolve-FirstExistingPath $candidates
 }
 
 function Resolve-NinjaDir {
+    if ($env:NINJA_EXE -and (Test-Path $env:NINJA_EXE)) { return Split-Path -Parent $env:NINJA_EXE }
     $cmd = Get-Command ninja -ErrorAction SilentlyContinue
     if ($cmd) { return Split-Path -Parent $cmd.Source }
-    $candidates = @(
-        "E:\ProgramFiles\Qt\Tools\Ninja\ninja.exe",
+    $found = Resolve-FirstExistingPath @(
         "C:\Qt\Tools\Ninja\ninja.exe"
     )
-    $found = Resolve-FirstExistingPath $candidates
     if ($found) { return Split-Path -Parent $found }
     return $null
 }
@@ -83,13 +82,12 @@ function Resolve-VsVars64 {
             if (Test-Path $bat) { return $bat }
         }
     }
-    $candidates = @(
+    return Resolve-FirstExistingPath @(
         "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat",
         "C:\Program Files\Microsoft Visual Studio\2022\Professional\VC\Auxiliary\Build\vcvars64.bat",
         "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat",
         "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
     )
-    return Resolve-FirstExistingPath $candidates
 }
 
 function Initialize-FaceSentinelToolchainEnv {

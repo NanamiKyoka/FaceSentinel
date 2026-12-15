@@ -151,8 +151,8 @@ tbody tr:hover{background:var(--surface-row)}
     <button class="btn btn-primary" style="width:100%" type="submit">登录控制台</button>
     <div id="loginErr" class="msg" style="color:var(--bad);margin-top:10px"></div>
     <div class="well hint" style="margin-top:14px">
-      <div><strong>门卫 (GUARD)</strong>：<code>guard</code> / <code>guard123</code></div>
-      <div style="margin-top:4px"><strong>管理员 (ADMIN)</strong>：<code>admin</code> / <code>facesentinel123</code></div>
+      <div><strong>门卫 (GUARD)</strong>：<code>guard</code> · <strong>管理员 (ADMIN)</strong>：<code>admin</code></div>
+      <div style="margin-top:4px">初始密码由部署环境变量 <code>FACESENTINEL_WEB_ADMIN_PASS</code> / <code>FACESENTINEL_WEB_GUARD_PASS</code> 指定</div>
     </div>
   </form>
 </div>

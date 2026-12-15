@@ -2,11 +2,15 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"log"
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -19,8 +23,71 @@ import (
 	"facesentinel/hub/migrations"
 )
 
+func isWeakSecret(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	if len(trimmed) < 32 {
+		return true
+	}
+	switch trimmed {
+	case "facesentinel-dev-jwt-secret-change-in-prod",
+		"facesentinel-change-me-in-production",
+		"replace-with-random-32-byte-secret":
+		return true
+	default:
+		return false
+	}
+}
+
+func resolveJWTSecret(cfg config.Config) string {
+	if cfg.JWTSecret != "" {
+		if isWeakSecret(cfg.JWTSecret) {
+			if cfg.StrictSecurity {
+				log.Fatalf("HUB_STRICT_SECURITY=1: HUB_JWT_SECRET must be >= 32 characters and not a placeholder")
+			}
+			log.Printf("WARNING: HUB_JWT_SECRET is weak (<32 chars or placeholder); override HUB_JWT_SECRET in production")
+		}
+		return cfg.JWTSecret
+	}
+
+	if cfg.StrictSecurity {
+		log.Fatalf("HUB_STRICT_SECURITY=1: HUB_JWT_SECRET is required")
+	}
+
+	secretPath := filepath.Join(cfg.StorageDir, ".jwt_secret")
+	if b, err := os.ReadFile(secretPath); err == nil {
+		if s := strings.TrimSpace(string(b)); len(s) >= 32 {
+			return s
+		}
+	}
+
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		log.Fatalf("failed to generate JWT secret: %v", err)
+	}
+	generated := hex.EncodeToString(buf)
+	_ = os.MkdirAll(cfg.StorageDir, 0o755)
+	if err := os.WriteFile(secretPath, []byte(generated+"\n"), 0o600); err != nil {
+		log.Printf("WARNING: failed to persist auto-generated JWT secret to %s: %v", secretPath, err)
+	}
+	log.Printf("INFO: generated random JWT signing key in %s (set HUB_JWT_SECRET for fixed secret)", secretPath)
+	return generated
+}
+
+func validatePasswords(cfg config.Config) {
+	weakAdmin := cfg.DefaultAdminPass == "facesentinel123" || len(cfg.DefaultAdminPass) < 8
+	weakGuard := cfg.DefaultGuardPass == "guard123" || len(cfg.DefaultGuardPass) < 8
+	if cfg.StrictSecurity && (weakAdmin || weakGuard) {
+		log.Fatalf("HUB_STRICT_SECURITY=1: HUB_ADMIN_PASS and HUB_GUARD_PASS must be >= 8 characters and not default values")
+	}
+	if weakAdmin || weakGuard {
+		log.Printf("WARNING: default admin/guard passwords are active; override HUB_ADMIN_PASS and HUB_GUARD_PASS before public deployment")
+	}
+}
+
 func main() {
 	cfg := config.Load()
+	validatePasswords(cfg)
+	jwtSecret := resolveJWTSecret(cfg)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	pool, err := db.ConnectAndMigrate(ctx, cfg.PostgresDSN, migrations.InitSQL, cfg.DefaultAdminUser, cfg.DefaultAdminPass)
@@ -55,12 +122,7 @@ func main() {
 	}
 
 	extClient := extractor.NewClient(cfg.ExtractorURL)
-	if cfg.JWTSecret == "facesentinel-dev-jwt-secret-change-in-prod" ||
-		cfg.JWTSecret == "facesentinel-change-me-in-production" ||
-		len(cfg.JWTSecret) < 16 {
-		log.Printf("WARNING: HUB_JWT_SECRET is using a weak or default secret; override HUB_JWT_SECRET in production")
-	}
-	authSvc := service.NewAuthService(pool, cfg.JWTSecret)
+	authSvc := service.NewAuthService(pool, jwtSecret)
 	spaceSvc := service.NewSpaceService(pool)
 	deviceSvc := service.NewDeviceService(pool, mqttClient)
 	personSvc := service.NewPersonService(pool, extClient, mqttClient, cfg.StorageDir)

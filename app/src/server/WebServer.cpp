@@ -27,6 +27,7 @@
 #include <QJsonObject>
 #include <QMessageAuthenticationCode>
 #include <QMetaObject>
+#include <QRandomGenerator>
 #include <QUuid>
 #include <QWebSocket>
 #include <QWebSocketServer>
@@ -74,7 +75,20 @@ WebServer::WebServer(DatabaseManager *database,
     m_httpPort = static_cast<quint16>(envPort("FACESENTINEL_PORT", 8000));
     m_wsPort = static_cast<quint16>(envPort("FACESENTINEL_WS_PORT", 8001));
     const QByteArray envSecret = qgetenv("FACESENTINEL_WEB_SECRET");
-    m_authSecret = envSecret.isEmpty() ? QUuid::createUuid().toByteArray(QUuid::WithoutBraces) : envSecret;
+    if (envSecret.size() >= 32) {
+        m_authSecret = envSecret;
+    } else {
+        if (!envSecret.isEmpty()) {
+            qWarning() << "[WebServer] FACESENTINEL_WEB_SECRET is shorter than 32 bytes; generating random runtime secret";
+        }
+        QByteArray raw(32, Qt::Uninitialized);
+        auto *rng = QRandomGenerator::global();
+        for (int i = 0; i < 8; ++i) {
+            const quint32 v = rng->generate();
+            memcpy(raw.data() + i * 4, &v, sizeof(v));
+        }
+        m_authSecret = raw.toHex();
+    }
 }
 
 WebServer::~WebServer()
@@ -86,6 +100,16 @@ bool WebServer::start(quint16 httpPort, quint16 wsPort)
 {
     if (m_running.load()) {
         return true;
+    }
+
+    if (qEnvironmentVariableIntValue("FACESENTINEL_WEB_STRICT") == 1) {
+        const QString adminPass = qEnvironmentVariable("FACESENTINEL_WEB_ADMIN_PASS", QStringLiteral("facesentinel123"));
+        const QString guardPass = qEnvironmentVariable("FACESENTINEL_WEB_GUARD_PASS", QStringLiteral("guard123"));
+        if (adminPass == QStringLiteral("facesentinel123") || guardPass == QStringLiteral("guard123")
+            || adminPass.size() < 8 || guardPass.size() < 8) {
+            qWarning() << "[WebServer] FACESENTINEL_WEB_STRICT=1 requires non-default FACESENTINEL_WEB_ADMIN_PASS and FACESENTINEL_WEB_GUARD_PASS (>= 8 chars)";
+            return false;
+        }
     }
 
     m_httpPort = static_cast<quint16>(envPort("FACESENTINEL_PORT", httpPort));
@@ -104,6 +128,11 @@ bool WebServer::start(quint16 httpPort, quint16 wsPort)
     }
 
     m_http = std::make_unique<httplib::Server>();
+    m_http->set_default_headers({
+        {"X-Content-Type-Options", "nosniff"},
+        {"X-Frame-Options", "SAMEORIGIN"},
+        {"Referrer-Policy", "strict-origin-when-cross-origin"}
+    });
     setupRoutes();
 
     if (!m_http->bind_to_port("0.0.0.0", m_httpPort)) {

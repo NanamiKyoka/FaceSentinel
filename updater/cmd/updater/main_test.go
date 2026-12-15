@@ -428,8 +428,8 @@ func TestWatchConfigChanges(t *testing.T) {
 	base := DeviceConfig{
 		DeviceID:    "dev-1",
 		DeviceToken: "tok-1",
-		HubURL:      "http://100.96.0.105:8080",
-		MQTTBroker:  "tcp://100.96.0.105:1883",
+		HubURL:      "http://192.0.2.10:8080",
+		MQTTBroker:  "tcp://192.0.2.10:1883",
 	}
 
 	var calls atomic.Int32
@@ -440,7 +440,7 @@ func TestWatchConfigChanges(t *testing.T) {
 		}
 		changed := base
 		changed.DeviceID = "dev-2"
-		changed.MQTTBroker = "tcp://100.96.0.106:1883"
+		changed.MQTTBroker = "tcp://192.0.2.11:1883"
 		return &changed, nil
 	})
 	if unpaired || next == nil || next.DeviceID != "dev-2" {

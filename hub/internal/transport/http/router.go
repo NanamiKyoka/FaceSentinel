@@ -65,9 +65,12 @@ func NewRouter(
 		storageDir: storageDir,
 	}
 
+	if os.Getenv("GIN_MODE") == "" {
+		gin.SetMode(gin.ReleaseMode)
+	}
 	r := gin.New()
 	r.MaxMultipartMemory = 32 << 20
-	r.Use(gin.Logger(), gin.Recovery())
+	r.Use(gin.Logger(), gin.Recovery(), securityHeadersMiddleware())
 
 	v1 := r.Group("/api/v1")
 	v1.GET("/health", s.handleHealth)
@@ -180,6 +183,15 @@ func NewRouter(
 	}
 
 	return r
+}
+
+func securityHeadersMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Header("X-Content-Type-Options", "nosniff")
+		c.Header("X-Frame-Options", "SAMEORIGIN")
+		c.Header("Referrer-Policy", "strict-origin-when-cross-origin")
+		c.Next()
+	}
 }
 
 func (s *Server) serverTimeMiddleware() gin.HandlerFunc {
