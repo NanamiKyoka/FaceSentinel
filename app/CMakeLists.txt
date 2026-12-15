@@ -32,12 +32,13 @@ qt_add_qml_module(facesentinel_app
     QML_FILES
         qml/Main.qml
         qml/Theme.qml
+        qml/components/AppButton.qml
+        qml/components/AppInput.qml
+        qml/components/AppSlider.qml
+        qml/components/HairlineDivider.qml
+        qml/components/MetricStrip.qml
         qml/components/NavButton.qml
-        qml/components/NeuButton.qml
-        qml/components/NeuPanel.qml
-        qml/components/NeuSlider.qml
-        qml/components/NeuTextField.qml
-        qml/components/NeuWell.qml
+        qml/components/SideDrawer.qml
         qml/components/StatusBadge.qml
         qml/views/MonitorView.qml
         qml/views/DeviceView.qml

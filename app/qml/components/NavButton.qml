@@ -7,115 +7,89 @@ Button {
     id: root
 
     property bool active: false
+    property bool collapsed: false
     property string badgeText: ""
+    property string iconGlyph: "•"
 
-    implicitHeight: 44
+    implicitHeight: Theme.touchTarget
     Layout.fillWidth: true
-    checkable: false
+    padding: 0
+    hoverEnabled: true
 
-    background: Item {
-        // Subtle raised state on hover (when not active)
-        Rectangle {
-            visible: !root.active && root.hovered
-            x: -3
-            y: -3
-            width: parent.width + 1
-            height: parent.height + 1
-            radius: Theme.radiusMd + 1
-            color: Qt.rgba(1, 1, 1, 0.78)
-        }
-        Rectangle {
-            visible: !root.active && root.hovered
-            x: 3
-            y: 3
-            width: parent.width + 1
-            height: parent.height + 1
-            radius: Theme.radiusMd + 1
-            color: Qt.rgba(0.639, 0.694, 0.776, 0.52)
+    background: Rectangle {
+        radius: Theme.radiusMd
+        color: root.active
+            ? Theme.surfaceSubtle
+            : (root.hovered || root.down ? Theme.surfaceHover : "transparent")
+        border.width: root.active ? 1 : 0
+        border.color: root.active ? Theme.borderSubtle : "transparent"
+
+        Behavior on color {
+            ColorAnimation { duration: Theme.motionFast }
         }
 
-        // Bottom-right white bevel highlight when active (inset)
         Rectangle {
             visible: root.active
-            x: 1.5
-            y: 1.5
-            width: parent.width
-            height: parent.height
-            radius: Theme.radiusMd
-            color: Qt.rgba(1, 1, 1, 0.88)
-        }
-
-        Rectangle {
-            anchors.fill: parent
-            radius: Theme.radiusMd
-            color: root.active ? Theme.bgInset : (root.hovered ? Theme.bgSurface : "transparent")
-            border.width: root.active || root.hovered ? 1 : 0
-            border.color: root.active
-                ? Qt.rgba(0.639, 0.694, 0.776, 0.5)
-                : Theme.borderHighlight
-            gradient: root.active ? activeInsetGrad : null
-
-            Gradient {
-                id: activeInsetGrad
-                GradientStop { position: 0.0; color: Theme.bgInsetTop }
-                GradientStop { position: 0.25; color: Theme.bgInset }
-                GradientStop { position: 1.0; color: Theme.bgInsetBottom }
-            }
+            width: 3
+            height: 18
+            radius: 1.5
+            anchors.left: parent.left
+            anchors.leftMargin: 3
+            anchors.verticalCenter: parent.verticalCenter
+            color: Theme.accentPrimary
         }
     }
 
     contentItem: RowLayout {
+        anchors.fill: parent
+        anchors.leftMargin: root.collapsed ? 0 : 12
+        anchors.rightMargin: root.collapsed ? 0 : 10
         spacing: Theme.spaceSm
 
-        // Indicator dot (only active state uses #4F46E5)
         Item {
-            Layout.preferredWidth: 14
-            Layout.preferredHeight: 14
+            Layout.preferredWidth: root.collapsed ? parent.width : 18
+            Layout.preferredHeight: 18
+            Layout.alignment: Qt.AlignVCenter
 
-            Rectangle {
+            Label {
                 anchors.centerIn: parent
-                width: 14
-                height: 14
-                radius: 7
-                visible: root.active
-                color: Theme.accentMuted
-            }
-
-            Rectangle {
-                anchors.centerIn: parent
-                width: 8
-                height: 8
-                radius: 4
-                color: root.active ? Theme.accent : Theme.shadow
+                text: root.iconGlyph
+                color: root.active ? Theme.accentPrimary : Theme.inkSecondary
+                font.family: Theme.fontMono
+                font.pixelSize: 13
+                font.weight: root.active ? Font.Bold : Font.Medium
             }
         }
 
         Label {
+            visible: !root.collapsed
             Layout.fillWidth: true
             text: root.text
-            color: root.active ? Theme.accent : Theme.textBody
-            font.pixelSize: 14
+            color: root.active ? Theme.inkPrimary : Theme.inkSecondary
+            font.family: Theme.fontSans
+            font.pixelSize: Theme.textBase
             font.weight: root.active ? Font.DemiBold : Font.Medium
             elide: Text.ElideRight
             verticalAlignment: Text.AlignVCenter
         }
 
         Rectangle {
-            visible: root.badgeText.length > 0
-            implicitWidth: badgeLbl.implicitWidth + 14
-            implicitHeight: 22
-            radius: 11
-            color: root.active ? Theme.accentMuted : Theme.bgInset
+            visible: !root.collapsed && root.badgeText.length > 0
+            implicitWidth: Math.max(22, badgeLbl.implicitWidth + 10)
+            implicitHeight: 20
+            radius: Theme.radiusSm
+            color: root.active ? Theme.accentSoft : Theme.surface
             border.width: 1
-            border.color: root.active ? Qt.rgba(0.310, 0.275, 0.898, 0.28) : Qt.rgba(0.639, 0.694, 0.776, 0.45)
+            border.color: root.active ? Qt.rgba(Theme.accentPrimary.r, Theme.accentPrimary.g, Theme.accentPrimary.b, 0.24) : Theme.borderSubtle
 
             Label {
                 id: badgeLbl
                 anchors.centerIn: parent
                 text: root.badgeText
-                color: root.active ? Theme.accent : Theme.textSecondary
+                color: root.active ? Theme.accentPrimary : Theme.inkSecondary
+                font.family: Theme.fontMono
                 font.pixelSize: 11
-                font.weight: Font.DemiBold
+                font.weight: Font.Medium
             }
         }
     }

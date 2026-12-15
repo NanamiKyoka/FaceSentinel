@@ -7,12 +7,14 @@ import FaceSentinel.UI
 Item {
     id: root
 
-    readonly property color liveBoxColor: {
+    property string clockText: Qt.formatDateTime(new Date(), "HH:mm:ss")
+
+    readonly property string liveToneVariant: {
         if (!AppController.faceDetected) {
-            return "#64748B"
+            return "neutral"
         }
         if (AppController.liveLivenessStatus === "PAPER_SPOOF" || AppController.liveLivenessStatus === "SCREEN_SPOOF") {
-            return "#EF4444"
+            return "danger"
         }
         if (AppController.liveLivenessStatus === "QUALITY_WARN"
                 || AppController.liveLivenessStatus === "UNCERTAIN"
@@ -20,12 +22,29 @@ Item {
                 || AppController.liveEventType === "LATE_RETURN"
                 || AppController.liveEventType === "EXPIRED"
                 || AppController.liveEventType === "OUT_OF_SCHEDULE") {
-            return "#F59E0B"
+            return "warning"
         }
         if (AppController.liveMatchedName.length > 0) {
-            return "#22C55E"
+            return "success"
         }
-        return "#6366F1"
+        return "accent"
+    }
+
+    readonly property color liveBoxColor: {
+        switch (liveToneVariant) {
+        case "danger": return Theme.statusDanger
+        case "warning": return Theme.statusWarning
+        case "success": return Theme.statusSuccess
+        case "accent": return Theme.accentPrimary
+        default: return Theme.borderStrong
+        }
+    }
+
+    Timer {
+        interval: 1000
+        running: root.visible
+        repeat: true
+        onTriggered: root.clockText = Qt.formatDateTime(new Date(), "HH:mm:ss")
     }
 
     Connections {
@@ -44,246 +63,269 @@ Item {
 
     Rectangle {
         anchors.fill: parent
-        color: "#090D16"
-        clip: true
-
-        CameraPreviewItem {
-            id: preview
-            anchors.fill: parent
-            fillCrop: true
-        }
-
-        Rectangle {
-            visible: AppController.cameraActive && preview.hasFrame
-            readonly property real guideH: Math.min(root.height * 0.48, root.width * 0.85)
-            readonly property real guideW: guideH * 0.78
-            x: Math.round((root.width - guideW) * 0.5)
-            y: Math.round((root.height - guideH) * 0.44)
-            width: Math.round(guideW)
-            height: Math.round(guideH)
-            color: "transparent"
-            border.width: 2
-            border.color: "#80818CF8"
-            radius: 12
-        }
-
-        Repeater {
-            model: (AppController.cameraActive && preview.hasFrame && AppController.faceDetected)
-                ? AppController.faceBoxes
-                : []
-
-            delegate: Rectangle {
-                id: boxDel
-                required property int index
-                required property var modelData
-                readonly property bool isPrimary: index === 0
-                x: Math.round(preview.paintedRect.x + Number(modelData.x) * preview.paintedRect.width)
-                y: Math.round(preview.paintedRect.y + Number(modelData.y) * preview.paintedRect.height)
-                width: Math.round(Number(modelData.w) * preview.paintedRect.width)
-                height: Math.round(Number(modelData.h) * preview.paintedRect.height)
-                color: "transparent"
-                border.width: isPrimary ? 2 : 1
-                border.color: root.liveBoxColor
-                radius: 6
-
-                Rectangle {
-                    visible: boxDel.isPrimary
-                    x: 0
-                    y: parent.y > 32 ? -30 : 4
-                    width: Math.min(root.width - 16, boxLabel.implicitWidth + 16)
-                    height: 26
-                    radius: 4
-                    color: root.liveBoxColor
-
-                    Label {
-                        id: boxLabel
-                        anchors.centerIn: parent
-                        font.pixelSize: 14
-                        font.weight: Font.Bold
-                        color: "#FFFFFF"
-                        text: {
-                            if (AppController.liveLivenessStatus === "MULTI_FACE") {
-                                return qsTr("多人 (%1)").arg(AppController.faceCount)
-                            }
-                            if (AppController.liveLivenessStatus === "PAPER_SPOOF") {
-                                return qsTr("纸质假体")
-                            }
-                            if (AppController.liveLivenessStatus === "SCREEN_SPOOF") {
-                                return qsTr("屏幕翻拍")
-                            }
-                            if (AppController.liveMatchedName.length > 0) {
-                                return AppController.liveMatchedName
-                            }
-                            if (AppController.liveLivenessStatus === "QUALITY_WARN") {
-                                return AppController.liveLivenessText
-                            }
-                            return AppController.liveLivenessStatus === "REAL" ? qsTr("真人·未授权") : qsTr("核验中")
-                        }
-                    }
-                }
-            }
-        }
+        color: Theme.canvas
 
         ColumnLayout {
-            anchors.centerIn: parent
-            visible: !preview.hasFrame
-            width: parent.width - 32
+            anchors.fill: parent
+            anchors.margins: 8
             spacing: 8
 
-            Label {
+            // Top Precision Status Bar
+            Rectangle {
+                id: topHud
                 Layout.fillWidth: true
-                horizontalAlignment: Text.AlignHCenter
-                wrapMode: Text.WordWrap
-                text: AppController.cameraActive ? AppController.cameraStatusText : qsTr("摄像头已停止（请在 Web 端控制）")
-                color: "#E2E8F0"
-                font.pixelSize: 15
-                font.weight: Font.Bold
-            }
-        }
+                Layout.preferredHeight: 40
+                radius: Theme.radiusMd
+                color: Theme.surface
+                border.width: 1
+                border.color: Theme.borderSubtle
 
-        Rectangle {
-            id: topHud
-            anchors.top: parent.top
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.margins: 6
-            height: 36
-            radius: 6
-            color: "#000000"
-            border.width: 1
-            border.color: "#475569"
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 8
+                    spacing: 6
 
-            RowLayout {
-                anchors.fill: parent
-                anchors.leftMargin: 10
-                anchors.rightMargin: 8
-                spacing: 6
-
-                Rectangle {
-                    Layout.preferredWidth: 10
-                    Layout.preferredHeight: 10
-                    radius: 5
-                    color: AppController.cameraActive
-                        ? (AppController.hubOnline ? "#22C55E" : "#38BDF8")
-                        : "#F59E0B"
-                }
-
-                Label {
-                    Layout.fillWidth: true
-                    text: AppController.paired
-                        ? AppController.deviceCode
-                        : qsTr("底库 %1 人").arg(AppController.personCount)
-                    color: "#FFFFFF"
-                    font.pixelSize: 14
-                    font.weight: Font.Bold
-                    elide: Text.ElideRight
-                }
-
-                Rectangle {
-                    implicitWidth: dirText.implicitWidth + 12
-                    implicitHeight: 24
-                    radius: 4
-                    color: AppController.activeDirection === "OUT" ? "#92400E" : "#4338CA"
+                    Rectangle {
+                        Layout.preferredWidth: 8
+                        Layout.preferredHeight: 8
+                        radius: 4
+                        color: AppController.cameraActive
+                            ? (AppController.hubOnline ? Theme.statusSuccess : Theme.statusInfo)
+                            : Theme.statusWarning
+                    }
 
                     Label {
-                        id: dirText
-                        anchors.centerIn: parent
-                        text: AppController.activeDirection === "OUT" ? qsTr("出门") : qsTr("进门")
-                        color: "#FFFFFF"
-                        font.pixelSize: 13
-                        font.weight: Font.Bold
+                        Layout.fillWidth: true
+                        text: AppController.paired
+                            ? AppController.deviceCode
+                            : qsTr("底库 %1 人").arg(AppController.personCount)
+                        color: Theme.inkPrimary
+                        font.family: Theme.fontMono
+                        font.pixelSize: Theme.textTable
+                        font.weight: Font.DemiBold
+                        elide: Text.ElideRight
                     }
+
+                    StatusBadge {
+                        label: AppController.activeDirection === "OUT" ? qsTr("出门") : qsTr("进门")
+                        variant: AppController.activeDirection === "OUT" ? "warning" : "accent"
+                    }
+
+                    StatusBadge {
+                        label: AppController.doorUnlocked ? qsTr("已开锁") : qsTr("已上锁")
+                        variant: AppController.doorAlarmActive
+                            ? "danger"
+                            : (AppController.doorUnlocked ? "success" : "neutral")
+                    }
+                }
+            }
+
+            // Pairing Code Strip (if unpaired)
+            Rectangle {
+                visible: !AppController.paired && AppController.pairingCode.length > 0
+                Layout.fillWidth: true
+                Layout.preferredHeight: 32
+                radius: Theme.radiusSm
+                color: Theme.statusWarningBg
+                border.width: 1
+                border.color: Theme.statusWarningBorder
+
+                Label {
+                    anchors.centerIn: parent
+                    text: qsTr("配对码: %1").arg(AppController.pairingCode)
+                    color: Theme.statusWarning
+                    font.family: Theme.fontMono
+                    font.pixelSize: Theme.textBase
+                    font.weight: Font.Bold
+                }
+            }
+
+            // Camera Frame Well
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                radius: Theme.radiusMd
+                color: Theme.cameraWell
+                border.width: 1
+                border.color: Theme.borderSubtle
+                clip: true
+
+                CameraPreviewItem {
+                    id: preview
+                    anchors.fill: parent
+                    fillCrop: true
                 }
 
                 Rectangle {
-                    implicitWidth: lockText.implicitWidth + 12
-                    implicitHeight: 24
-                    radius: 4
-                    color: AppController.doorUnlocked ? "#15803D" : "#1E293B"
-                    border.width: 1
-                    border.color: AppController.doorUnlocked ? "#22C55E" : "#64748B"
+                    visible: AppController.cameraActive && preview.hasFrame
+                    readonly property real guideH: Math.min(parent.height * 0.56, parent.width * 0.82)
+                    readonly property real guideW: guideH * 0.78
+                    x: Math.round((parent.width - guideW) * 0.5)
+                    y: Math.round((parent.height - guideH) * 0.44)
+                    width: Math.round(guideW)
+                    height: Math.round(guideH)
+                    color: "transparent"
+                    border.width: 1.5
+                    border.color: Qt.rgba(Theme.accentPrimary.r, Theme.accentPrimary.g, Theme.accentPrimary.b, 0.65)
+                    radius: Theme.radiusLg
+                }
+
+                Repeater {
+                    model: (AppController.cameraActive && preview.hasFrame && AppController.faceDetected)
+                        ? AppController.faceBoxes
+                        : []
+
+                    delegate: Rectangle {
+                        id: boxDel
+                        required property int index
+                        required property var modelData
+                        readonly property bool isPrimary: index === 0
+                        x: Math.round(preview.paintedRect.x + Number(modelData.x) * preview.paintedRect.width)
+                        y: Math.round(preview.paintedRect.y + Number(modelData.y) * preview.paintedRect.height)
+                        width: Math.round(Number(modelData.w) * preview.paintedRect.width)
+                        height: Math.round(Number(modelData.h) * preview.paintedRect.height)
+                        color: "transparent"
+                        border.width: isPrimary ? 2 : 1
+                        border.color: root.liveBoxColor
+                        radius: Theme.radiusSm
+
+                        Rectangle {
+                            visible: boxDel.isPrimary
+                            x: 0
+                            y: parent.y > 32 ? -28 : 4
+                            width: Math.min(parent.parent.width - 16, boxLabel.implicitWidth + 14)
+                            height: 24
+                            radius: Theme.radiusSm
+                            color: root.liveBoxColor
+
+                            Label {
+                                id: boxLabel
+                                anchors.centerIn: parent
+                                font.family: Theme.fontMono
+                                font.pixelSize: Theme.textMeta
+                                font.weight: Font.DemiBold
+                                color: "#FFFFFF"
+                                text: {
+                                    if (AppController.liveLivenessStatus === "MULTI_FACE") {
+                                        return qsTr("多人 (%1)").arg(AppController.faceCount)
+                                    }
+                                    if (AppController.liveLivenessStatus === "PAPER_SPOOF") {
+                                        return qsTr("纸质假体")
+                                    }
+                                    if (AppController.liveLivenessStatus === "SCREEN_SPOOF") {
+                                        return qsTr("屏幕翻拍")
+                                    }
+                                    if (AppController.liveMatchedName.length > 0) {
+                                        return AppController.liveMatchedName
+                                    }
+                                    if (AppController.liveLivenessStatus === "QUALITY_WARN") {
+                                        return AppController.liveLivenessText
+                                    }
+                                    return AppController.liveLivenessStatus === "REAL" ? qsTr("真人·未授权") : qsTr("核验中")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                ColumnLayout {
+                    anchors.centerIn: parent
+                    visible: !preview.hasFrame
+                    width: parent.width - 24
+                    spacing: 6
 
                     Label {
-                        id: lockText
-                        anchors.centerIn: parent
-                        text: AppController.doorUnlocked ? qsTr("已开锁") : qsTr("已上锁")
-                        color: "#FFFFFF"
-                        font.pixelSize: 13
-                        font.weight: Font.Bold
+                        Layout.fillWidth: true
+                        horizontalAlignment: Text.AlignHCenter
+                        wrapMode: Text.WordWrap
+                        text: AppController.cameraActive ? AppController.cameraStatusText : qsTr("摄像头已停止（请在管理端开启）")
+                        color: "#F2F0E9"
+                        font.pixelSize: Theme.textBase
+                        font.weight: Font.DemiBold
                     }
                 }
             }
-        }
 
-        Rectangle {
-            visible: !AppController.paired && AppController.pairingCode.length > 0
-            anchors.top: topHud.bottom
-            anchors.topMargin: 6
-            anchors.horizontalCenter: parent.horizontalCenter
-            width: pairHudLabel.implicitWidth + 20
-            height: 28
-            radius: 6
-            color: "#000000"
-            border.width: 1
-            border.color: "#F59E0B"
+            // Bottom Verification & Telemetry Strip
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: bottomCol.implicitHeight + 16
+                radius: Theme.radiusMd
+                color: Theme.surface
+                border.width: 1
+                border.color: Theme.borderSubtle
 
-            Label {
-                id: pairHudLabel
-                anchors.centerIn: parent
-                text: qsTr("配对码: %1").arg(AppController.pairingCode)
-                color: "#FBBF24"
-                font.pixelSize: 14
-                font.weight: Font.Bold
-            }
-        }
+                ColumnLayout {
+                    id: bottomCol
+                    anchors.fill: parent
+                    anchors.margins: 8
+                    spacing: 6
 
-        Rectangle {
-            anchors.bottom: parent.bottom
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.margins: 6
-            height: bottomCol.implicitHeight + 16
-            radius: 6
-            color: "#000000"
-            border.width: 1
-            border.color: "#475569"
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
 
-            ColumnLayout {
-                id: bottomCol
-                anchors.fill: parent
-                anchors.margins: 8
-                spacing: 4
-
-                Label {
-                    Layout.fillWidth: true
-                    text: AppController.cameraActive ? AppController.liveLivenessText : qsTr("摄像头已暂停")
-                    color: {
-                        if (AppController.liveLivenessStatus === "PAPER_SPOOF" || AppController.liveLivenessStatus === "SCREEN_SPOOF") {
-                            return "#F87171"
+                        Rectangle {
+                            Layout.preferredWidth: 8
+                            Layout.preferredHeight: 8
+                            radius: 4
+                            color: root.liveBoxColor
                         }
-                        if (AppController.liveMatchedName.length > 0 && AppController.doorUnlocked) {
-                            return "#4ADE80"
-                        }
-                        return "#FFFFFF"
-                    }
-                    font.pixelSize: 17
-                    font.weight: Font.Bold
-                    elide: Text.ElideRight
-                }
 
-                Label {
-                    Layout.fillWidth: true
-                    text: {
-                        const simStr = AppController.liveSimilarity > 0 ? Number(AppController.liveSimilarity).toFixed(2) : "--"
-                        const msStr = AppController.inferenceMode === "STANDBY"
-                            ? qsTr("待机")
-                            : (AppController.latestInferenceMs > 0 ? qsTr("%1ms").arg(Number(AppController.latestInferenceMs).toFixed(0)) : "--")
-                        return qsTr("相似 %1 · %2 · %3").arg(simStr).arg(msStr).arg(AppController.boardTempText)
+                        Label {
+                            Layout.fillWidth: true
+                            text: AppController.cameraActive ? AppController.liveLivenessText : qsTr("摄像头已暂停")
+                            color: {
+                                if (AppController.liveLivenessStatus === "PAPER_SPOOF" || AppController.liveLivenessStatus === "SCREEN_SPOOF") {
+                                    return Theme.statusDanger
+                                }
+                                if (AppController.liveMatchedName.length > 0 && AppController.doorUnlocked) {
+                                    return Theme.statusSuccess
+                                }
+                                return Theme.inkPrimary
+                            }
+                            font.family: Theme.fontSans
+                            font.pixelSize: 15
+                            font.weight: Font.DemiBold
+                            elide: Text.ElideRight
+                        }
+
+                        AppButton {
+                            visible: AppController.canSwitchDirection
+                            compact: false
+                            implicitWidth: 68
+                            text: AppController.activeDirection === "OUT" ? qsTr("切进门") : qsTr("切出门")
+                            onClicked: AppController.activeDirection = (AppController.activeDirection === "OUT" ? "IN" : "OUT")
+                        }
                     }
-                    color: "#E2E8F0"
-                    font.pixelSize: 13
-                    font.weight: Font.Medium
-                    elide: Text.ElideRight
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: {
+                                const simStr = AppController.liveSimilarity > 0 ? Number(AppController.liveSimilarity).toFixed(2) : "--"
+                                const msStr = AppController.inferenceMode === "STANDBY"
+                                    ? qsTr("待机")
+                                    : (AppController.latestInferenceMs > 0 ? qsTr("%1ms").arg(Number(AppController.latestInferenceMs).toFixed(0)) : "--")
+                                return qsTr("SIM %1 · %2 · %3").arg(simStr).arg(msStr).arg(AppController.boardTempText)
+                            }
+                            color: Theme.inkSecondary
+                            font.family: Theme.fontMono
+                            font.pixelSize: Theme.textMeta
+                            elide: Text.ElideRight
+                        }
+
+                        Label {
+                            text: root.clockText
+                            color: Theme.inkMuted
+                            font.family: Theme.fontMono
+                            font.pixelSize: Theme.textMeta
+                        }
+                    }
                 }
             }
         }
