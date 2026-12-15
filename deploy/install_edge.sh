@@ -37,7 +37,7 @@ usage() {
 FaceSentinel Linux Edge Installer
 Usage: $0 [options]
   --prefix <dir>           Install base directory (default: /opt/facesentinel)
-  --profile <name>         generic | rk3399-imx219 | headless | kiosk-x11 | kiosk-linuxfb (default: generic)
+  --profile <name>         generic | rk3399-imx219 | headless | kiosk-x11 | kiosk-linuxfb | kiosk-eglfs (default: generic)
   --version <ver>          Initial release version label (default: 0.3.0)
   --hub-url <url>          Hub HTTP URL (optional; preserves device.json when omitted)
   --mqtt-broker <uri>      MQTT Broker URI (optional; preserves device.json when omitted)
@@ -50,7 +50,7 @@ Usage: $0 [options]
   --gpio-chip <path>       Linux GPIO character device (e.g. /dev/gpiochip0)
   --gpio-line <num>        Linux GPIO line offset
   --gpio-pin <num>         Legacy sysfs GPIO pin number
-  --kiosk-user <user>      Desktop/kiosk user owning display session for kiosk-x11 / kiosk-linuxfb
+  --kiosk-user <user>      Desktop/kiosk user owning display session for kiosk-x11 / kiosk-linuxfb / kiosk-eglfs
   --display <disp>         X11 DISPLAY for kiosk-x11 (default: :0)
   --fb <dev>               Framebuffer device for kiosk-linuxfb (default: /dev/fb0)
   --kiosk                  Enable compact gate kiosk UI (FACESENTINEL_KIOSK=1)
@@ -93,7 +93,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 case "${PROFILE}" in
-    generic|rk3399-imx219|headless|kiosk-x11|kiosk-linuxfb) ;;
+    generic|rk3399-imx219|headless|kiosk-x11|kiosk-linuxfb|kiosk-eglfs) ;;
     *) echo "[ERROR] Invalid --profile: ${PROFILE}" >&2; exit 1 ;;
 esac
 
@@ -193,6 +193,11 @@ else
             echo "QT_FONT_DPI=96"
             echo "FACESENTINEL_FB_DEV=${FB_DEV}"
             echo "DISPLAY="
+        elif [[ "${PROFILE}" == "kiosk-eglfs" ]]; then
+            echo "QT_QPA_PLATFORM=eglfs"
+            echo "QT_QPA_EGLFS_HIDECURSOR=1"
+            echo "QT_QPA_EGLFS_ALWAYS_SET_MODE=1"
+            echo "DISPLAY="
         fi
         if [[ -d "${PREFIX}/lib" ]]; then
             echo "LD_LIBRARY_PATH=${PREFIX}/lib"
@@ -211,14 +216,14 @@ if [[ -n "${VNC_ALLOW}" ]]; then
     echo "VNC_EXTRA_ARGS=-allow ${VNC_ALLOW}" > "${PREFIX}/data/vnc.env"
 fi
 
-if [[ "${PROFILE}" != "headless" && "${PROFILE}" != "kiosk-x11" && "${PROFILE}" != "kiosk-linuxfb" ]] && [[ -n "${VNC_PASS}" ]] && command -v x11vnc >/dev/null 2>&1; then
+if [[ "${PROFILE}" != "headless" && "${PROFILE}" != "kiosk-x11" && "${PROFILE}" != "kiosk-linuxfb" && "${PROFILE}" != "kiosk-eglfs" ]] && [[ -n "${VNC_PASS}" ]] && command -v x11vnc >/dev/null 2>&1; then
     x11vnc -storepasswd "${VNC_PASS}" /etc/facesentinel-vnc.pass >/dev/null
     chmod 600 /etc/facesentinel-vnc.pass
 fi
 
 SERVICES=()
 [[ "${PROFILE}" == "rk3399-imx219" ]] && SERVICES+=(facesentinel-camera.service)
-if [[ "${PROFILE}" != "headless" && "${PROFILE}" != "kiosk-x11" && "${PROFILE}" != "kiosk-linuxfb" ]] && command -v Xvfb >/dev/null 2>&1; then
+if [[ "${PROFILE}" != "headless" && "${PROFILE}" != "kiosk-x11" && "${PROFILE}" != "kiosk-linuxfb" && "${PROFILE}" != "kiosk-eglfs" ]] && command -v Xvfb >/dev/null 2>&1; then
     SERVICES+=(facesentinel-xvfb.service)
     command -v x11vnc >/dev/null 2>&1 && SERVICES+=(facesentinel-vnc.service)
 fi
@@ -229,8 +234,8 @@ for svc in "${SERVICES[@]}"; do
 done
 
 DROPIN_DIR="/etc/systemd/system/facesentinel-app.service.d"
-rm -f "${DROPIN_DIR}/kiosk-x11.conf" "${DROPIN_DIR}/kiosk-linuxfb.conf"
-if [[ "${PROFILE}" == "kiosk-x11" || "${PROFILE}" == "kiosk-linuxfb" ]]; then
+rm -f "${DROPIN_DIR}/kiosk-x11.conf" "${DROPIN_DIR}/kiosk-linuxfb.conf" "${DROPIN_DIR}/kiosk-eglfs.conf"
+if [[ "${PROFILE}" == "kiosk-x11" || "${PROFILE}" == "kiosk-linuxfb" || "${PROFILE}" == "kiosk-eglfs" ]]; then
     if [[ -z "${KIOSK_USER}" ]]; then
         KIOSK_USER="${SUDO_USER:-}"
     fi
@@ -243,6 +248,17 @@ if [[ "${PROFILE}" == "kiosk-x11" || "${PROFILE}" == "kiosk-linuxfb" ]]; then
     KIOSK_GROUP="$(id -gn "${KIOSK_USER}")"
     KIOSK_HOME="$(getent passwd "${KIOSK_USER}" | cut -d: -f6 || true)"
     [[ -n "${KIOSK_HOME}" ]] || KIOSK_HOME="/home/${KIOSK_USER}"
+
+    SUPP_GROUPS=()
+    for grp in video input render tty gpio; do
+        if getent group "${grp}" >/dev/null 2>&1; then
+            SUPP_GROUPS+=("${grp}")
+        fi
+    done
+    SUPP_LINE=""
+    if (( ${#SUPP_GROUPS[@]} > 0 )); then
+        SUPP_LINE="SupplementaryGroups=${SUPP_GROUPS[*]}"
+    fi
 
     mkdir -p "${DROPIN_DIR}"
     if [[ "${PROFILE}" == "kiosk-x11" ]]; then
@@ -259,6 +275,23 @@ Environment=XAUTHORITY=${KIOSK_HOME}/.Xauthority
 ExecStartPre=${PREFIX}/deploy/kiosk_x11_pre.sh
 ExecStopPost=-${PREFIX}/deploy/kiosk_x11_post.sh
 EOF
+    elif [[ "${PROFILE}" == "kiosk-eglfs" ]]; then
+        cat > "${DROPIN_DIR}/kiosk-eglfs.conf" <<EOF
+[Unit]
+After=network-online.target systemd-udev-settle.service
+Wants=systemd-udev-settle.service
+
+[Service]
+User=${KIOSK_USER}
+Group=${KIOSK_GROUP}
+${SUPP_LINE}
+Environment=DISPLAY=
+Environment=QT_QPA_PLATFORM=eglfs
+Environment=QT_QPA_EGLFS_HIDECURSOR=1
+Environment=QT_QPA_EGLFS_ALWAYS_SET_MODE=1
+ExecStartPre=+${PREFIX}/deploy/kiosk_eglfs_pre.sh
+ExecStopPost=-+${PREFIX}/deploy/kiosk_eglfs_post.sh
+EOF
     else
         cat > "${DROPIN_DIR}/kiosk-linuxfb.conf" <<EOF
 [Unit]
@@ -268,6 +301,7 @@ Wants=systemd-udev-settle.service
 [Service]
 User=${KIOSK_USER}
 Group=${KIOSK_GROUP}
+${SUPP_LINE}
 Environment=DISPLAY=
 Environment=QT_QPA_PLATFORM=linuxfb:fb=${FB_DEV}
 Environment=QT_QPA_FB_HIDECURSOR=1

@@ -13,7 +13,7 @@ option(BUILD_EDGE_APP "Build Qt Quick edge terminal app" ON)
 option(BUILD_TESTS "Build C++ and Qt unit tests" ON)
 
 if(BUILD_EDGE_APP)
-    find_package(Qt6 6.8 REQUIRED COMPONENTS
+    find_package(Qt6 6.5 REQUIRED COMPONENTS
         Core
         Gui
         Quick
@@ -24,7 +24,7 @@ if(BUILD_EDGE_APP)
         Qml
         QmlIntegration
     )
-    qt_standard_project_setup(REQUIRES 6.8)
+    qt_standard_project_setup(REQUIRES 6.5)
 else()
     find_package(Qt6 6.5 REQUIRED COMPONENTS Core)
     qt_standard_project_setup(REQUIRES 6.5)

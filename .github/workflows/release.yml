@@ -91,8 +91,9 @@ jobs:
       - name: Install Build Dependencies
         run: |
           apt-get update && apt-get install -y --no-install-recommends \
-            ca-certificates curl build-essential cmake ninja-build pkg-config \
+            ca-certificates curl build-essential cmake ninja-build pkg-config patchelf \
             qt6-base-dev qt6-declarative-dev qt6-websockets-dev \
+            qml6-module-qtquick-controls qml6-module-qtquick-layouts qml6-module-qtquick-window \
             libopencv-dev libpaho-mqtt-dev
 
       - name: Build & Package Linux Edge (${{ matrix.arch }})
@@ -102,7 +103,7 @@ jobs:
           chmod +x "build/facesentinel-updater-${{ matrix.arch }}"
           cmake --preset linux-release -DBUILD_TESTS=OFF
           cmake --build --preset linux-release --target facesentinel_app -j"$(nproc)"
-          FACESENTINEL_ARCH="${{ matrix.arch }}" bash ./scripts/package_linux_edge.sh build/linux-release dist
+          FACESENTINEL_BUNDLE_LIBS=1 FACESENTINEL_ARCH="${{ matrix.arch }}" bash ./scripts/package_linux_edge.sh build/linux-release dist
 
       - uses: actions/upload-artifact@v4
         with:
