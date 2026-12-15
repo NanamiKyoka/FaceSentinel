@@ -9,6 +9,7 @@
 #include <QVariantList>
 
 #include <atomic>
+#include <condition_variable>
 #include <mutex>
 #include <thread>
 
@@ -75,6 +76,8 @@ signals:
 
 private:
     void runLoop();
+    void runInferenceLoop();
+    void submitInferenceFrame(const cv::Mat &activeFrame, const cv::Mat &rawFrame);
     bool openCamera(cv::VideoCapture &cap,
                     cv::Mat &staticFrameOut,
                     bool &isSimulatedOut,
@@ -93,10 +96,18 @@ private:
     std::atomic<int> m_inferenceFpsLimit{8};
     std::atomic<double> m_matchThreshold{0.363};
     std::thread m_thread;
+    std::thread m_inferThread;
 
     mutable std::mutex m_frameMutex;
     cv::Mat m_latestFrame;
     cv::Mat m_latestRawFrame;
+
+    std::mutex m_inferMutex;
+    std::condition_variable m_inferCv;
+    cv::Mat m_pendingInferFrame;
+    cv::Mat m_pendingInferRawFrame;
+    bool m_hasPendingInferFrame = false;
+
     cv::Mat m_ispLut;
     int m_lutCounter = 0;
 

@@ -92,7 +92,22 @@ bool CameraWorker::start()
         return true;
     }
 
+    if (m_inferThread.joinable()) {
+        m_inferThread.join();
+    }
+    if (m_thread.joinable()) {
+        m_thread.join();
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(m_inferMutex);
+        m_pendingInferFrame.release();
+        m_pendingInferRawFrame.release();
+        m_hasPendingInferFrame = false;
+    }
+
     m_gate.reset();
+    m_inferThread = std::thread(&CameraWorker::runInferenceLoop, this);
     m_thread = std::thread(&CameraWorker::runLoop, this);
     emit runningChanged(true);
     return true;
@@ -100,11 +115,22 @@ bool CameraWorker::start()
 
 void CameraWorker::stop()
 {
-    if (!m_running.exchange(false)) {
-        return;
+    const bool wasRunning = m_running.exchange(false);
+    m_inferCv.notify_all();
+    if (m_inferThread.joinable()) {
+        m_inferThread.join();
     }
     if (m_thread.joinable()) {
         m_thread.join();
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_inferMutex);
+        m_pendingInferFrame.release();
+        m_pendingInferRawFrame.release();
+        m_hasPendingInferFrame = false;
+    }
+    if (!wasRunning) {
+        return;
     }
     m_gate.reset();
     emit runningChanged(false);
@@ -455,7 +481,7 @@ bool CameraWorker::openCamera(cv::VideoCapture &cap,
 #ifdef Q_OS_LINUX
     const int reqW = hasCustomSize ? envW : 1280;
     const int reqH = hasCustomSize ? envH : 960;
-    const int captureFps = fpsOk ? std::clamp(envFps, 1, 30) : 15;
+    const int captureFps = fpsOk ? std::clamp(envFps, 1, 30) : 30;
 
     const bool preferV4l2 = (qEnvironmentVariable("FACESENTINEL_PREFER_V4L2", QStringLiteral("0")) == QStringLiteral("1"))
         || (backend == QStringLiteral("v4l2"))
@@ -617,6 +643,20 @@ bool CameraWorker::openCamera(cv::VideoCapture &cap,
     return false;
 }
 
+void CameraWorker::submitInferenceFrame(const cv::Mat &activeFrame, const cv::Mat &rawFrame)
+{
+    if (!m_engine || activeFrame.empty()) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_inferMutex);
+        m_pendingInferFrame = activeFrame;
+        m_pendingInferRawFrame = rawFrame;
+        m_hasPendingInferFrame = true;
+    }
+    m_inferCv.notify_one();
+}
+
 void CameraWorker::runLoop()
 {
     emit statusChanged(QStringLiteral("正在打开摄像头..."));
@@ -631,6 +671,7 @@ void CameraWorker::runLoop()
     if (!openCamera(cap, staticFrame, isSimulated, isVideoFile, isHardwareIspManaged, simFps, sourceLabel)) {
         emit statusChanged(QStringLiteral("未检测到可用摄像头设备"));
         m_running.store(false);
+        m_inferCv.notify_all();
         emit runningChanged(false);
         return;
     }
@@ -639,9 +680,6 @@ void CameraWorker::runLoop()
     if (!isSimulated && !isHardwareIspManaged) {
         initAutoExposure();
     }
-
-    QElapsedTimer inferTimer;
-    inferTimer.start();
 
     const bool enableIspEnhance = !isSimulated && !isHardwareIspManaged
         && (qEnvironmentVariable("FACESENTINEL_ISP_ENHANCE", QStringLiteral("1")) != QStringLiteral("0"));
@@ -652,8 +690,6 @@ void CameraWorker::runLoop()
     cv::Mat frame;
     cv::Mat enhanced;
     cv::Mat rgb;
-    bool wasStandby = false;
-    bool wasSleeping = false;
     while (m_running.load()) {
         if (!staticFrame.empty()) {
             frame = staticFrame.clone();
@@ -687,45 +723,11 @@ void CameraWorker::runLoop()
             }
         }
 
-        bool forceAnalyzeThisFrame = false;
         if (m_gate.isScreenSleeping()) {
-            const qint64 nowMs = steadyNowMs();
-            const InferenceGate::TickAction sleepAction = m_gate.evaluateTick(frame, nowMs);
-            if (sleepAction == InferenceGate::TickAction::SkipSleep) {
-                if (!wasSleeping) {
-                    wasSleeping = true;
-                    wasStandby = true;
-                    emit screenSleepChanged(true);
-                    emit analysisReady(
-                        false, 0, false, QString(), 0.0, 0.0, 0.0, 0.0, QVariantList(),
-                        QStringLiteral("NONE"), 0.0, 0.0, 0.0, 0.0, 0,
-                        QString(), QString(), QString(), 0, 0, QString(), 0.0, 0.0,
-                        QStringLiteral("SLEEP_SCREEN"));
-                }
-                std::this_thread::sleep_for(std::chrono::milliseconds(300));
-                continue;
-            }
-            if (sleepAction == InferenceGate::TickAction::WakeVerifyFace) {
-                std::vector<FaceEngine::DetectedFace> detected;
-                if (m_engine) {
-                    m_engine->detectAllFaces(frame, detected, 320);
-                }
-                if (!m_gate.onWakeVerifyResult(frame, detected, frame.cols, frame.rows, nowMs)) {
-                    const int sleepMs = (m_gate.mode() == InferenceGate::Mode::WakeVerify) ? 60 : 300;
-                    std::this_thread::sleep_for(std::chrono::milliseconds(sleepMs));
-                    continue;
-                }
-                wasSleeping = false;
-                wasStandby = false;
-                forceAnalyzeThisFrame = true;
-                emit screenSleepChanged(false);
-            } else if (wasSleeping) {
-                wasSleeping = false;
-                emit screenSleepChanged(false);
-            }
-        } else if (wasSleeping) {
-            wasSleeping = false;
-            emit screenSleepChanged(false);
+            submitInferenceFrame(frame.clone(), cv::Mat());
+            const int sleepMs = (m_gate.mode() == InferenceGate::Mode::WakeVerify) ? 60 : 120;
+            std::this_thread::sleep_for(std::chrono::milliseconds(sleepMs));
+            continue;
         }
 
         if (!isSimulated && !isHardwareIspManaged) {
@@ -745,29 +747,68 @@ void CameraWorker::runLoop()
         Q_UNUSED(enableIspEnhance);
 #endif
 
+        const cv::Mat safeActive = activeFrame->clone();
+        const cv::Mat safeRaw = (activeFrame != &frame) ? frame.clone() : cv::Mat();
+
         {
             std::lock_guard<std::mutex> lock(m_frameMutex);
-            m_latestFrame = activeFrame->clone();
-            if (activeFrame != &frame) {
-                m_latestRawFrame = frame.clone();
-            } else {
-                m_latestRawFrame.release();
-            }
+            m_latestFrame = safeActive;
+            m_latestRawFrame = safeRaw;
         }
 
         cv::cvtColor(*activeFrame, rgb, cv::COLOR_BGR2RGB);
         QImage qimg(rgb.data, rgb.cols, rgb.rows, static_cast<int>(rgb.step), QImage::Format_RGB888);
         emit frameReady(qimg.copy());
 
-        const qint64 minIntervalMs = std::max<qint64>(30, 1000 / std::max(1, m_inferenceFpsLimit.load()));
-        if (m_engine && (forceAnalyzeThisFrame || inferTimer.elapsed() >= minIntervalMs)) {
-            inferTimer.restart();
-            const qint64 nowMs = steadyNowMs();
-            const double fw = static_cast<double>(activeFrame->cols);
-            const double fh = static_cast<double>(activeFrame->rows);
-            const InferenceGate::TickAction action = m_gate.evaluateTick(*activeFrame, nowMs);
+        submitInferenceFrame(safeActive, safeRaw);
+    }
 
-            if (action == InferenceGate::TickAction::SkipSleep) {
+    m_inferCv.notify_all();
+    closeAutoExposure();
+    cap.release();
+}
+
+void CameraWorker::runInferenceLoop()
+{
+    QElapsedTimer inferTimer;
+    bool wasStandby = false;
+    bool wasSleeping = false;
+
+    auto waitInterruptibly = [this](qint64 ms) {
+        if (ms <= 0 || !m_running.load()) {
+            return;
+        }
+        std::unique_lock<std::mutex> lock(m_inferMutex);
+        m_inferCv.wait_for(lock, std::chrono::milliseconds(ms), [this]() {
+            return !m_running.load();
+        });
+    };
+
+    while (m_running.load()) {
+        cv::Mat activeFrame;
+        cv::Mat rawFrame;
+        {
+            std::unique_lock<std::mutex> lock(m_inferMutex);
+            m_inferCv.wait(lock, [this]() {
+                return !m_running.load() || m_hasPendingInferFrame;
+            });
+            if (!m_running.load()) {
+                break;
+            }
+            activeFrame = std::move(m_pendingInferFrame);
+            rawFrame = std::move(m_pendingInferRawFrame);
+            m_hasPendingInferFrame = false;
+        }
+
+        if (!m_engine || activeFrame.empty()) {
+            continue;
+        }
+
+        bool forceAnalyzeThisFrame = false;
+        if (m_gate.isScreenSleeping()) {
+            const qint64 nowMs = steadyNowMs();
+            const InferenceGate::TickAction sleepAction = m_gate.evaluateTick(activeFrame, nowMs);
+            if (sleepAction == InferenceGate::TickAction::SkipSleep) {
                 if (!wasSleeping) {
                     wasSleeping = true;
                     wasStandby = true;
@@ -778,179 +819,234 @@ void CameraWorker::runLoop()
                         QString(), QString(), QString(), 0, 0, QString(), 0.0, 0.0,
                         QStringLiteral("SLEEP_SCREEN"));
                 }
+                waitInterruptibly(200);
                 continue;
             }
-
-            if (action == InferenceGate::TickAction::SkipStandby) {
-                if (!wasStandby) {
-                    wasStandby = true;
-                    emit analysisReady(
-                        false,
-                        0,
-                        false,
-                        QString(),
-                        0.0,
-                        0.0,
-                        0.0,
-                        0.0,
-                        QVariantList(),
-                        QStringLiteral("NONE"),
-                        0.0,
-                        0.0,
-                        0.0,
-                        0.0,
-                        0,
-                        QString(),
-                        QString(),
-                        QString(),
-                        0,
-                        0,
-                        QString(),
-                        0.0,
-                        0.0,
-                        QStringLiteral("STANDBY"));
-                }
-                continue;
-            }
-
-            auto emitResult = [&](const FaceEngine::AnalysisResult &res, const QString &modeStr) {
-                if (res.faceFound) {
-                    const bool qualityOk = (res.quality == FaceEngine::FaceQuality::Ok);
-                    emit analysisReady(
-                        true,
-                        res.faceCount,
-                        qualityOk,
-                        res.qualityHint,
-                        res.box.x / fw,
-                        res.box.y / fh,
-                        res.box.width / fw,
-                        res.box.height / fh,
-                        toNormBoxList(res.allBoxes, fw, fh),
-                        res.liveness.statusCode(),
-                        res.liveness.paperScore,
-                        res.liveness.realScore,
-                        res.liveness.screenScore,
-                        res.liveness.bestConfidence(),
-                        res.matchedPersonId,
-                        res.matchedPersonUuid,
-                        res.matchedName,
-                        res.matchedPersonType,
-                        res.matchedValidFrom,
-                        res.matchedValidTo,
-                        res.matchedScheduleJson,
-                        res.similarity,
-                        res.elapsedMs,
-                        modeStr);
-                } else {
-                    emit analysisReady(
-                        false,
-                        0,
-                        false,
-                        QString(),
-                        0.0,
-                        0.0,
-                        0.0,
-                        0.0,
-                        QVariantList(),
-                        QStringLiteral("NONE"),
-                        0.0,
-                        0.0,
-                        0.0,
-                        0.0,
-                        0,
-                        QString(),
-                        QString(),
-                        QString(),
-                        0,
-                        0,
-                        QString(),
-                        0.0,
-                        res.elapsedMs,
-                        modeStr);
-                }
-            };
-
-            if (action == InferenceGate::TickAction::DetectOnly) {
-                wasStandby = false;
-                QElapsedTimer detTimer;
-                detTimer.start();
+            if (sleepAction == InferenceGate::TickAction::WakeVerifyFace) {
                 std::vector<FaceEngine::DetectedFace> detected;
-                m_engine->detectAllFaces(*activeFrame, detected);
-                const double detMs = static_cast<double>(detTimer.nsecsElapsed()) / 1e6;
-                const auto holdEval = m_gate.evaluateDetectOnlyResult(detected, activeFrame->cols, activeFrame->rows);
-                if (holdEval == InferenceGate::HoldEvaluation::ContinueHold) {
-                    if (detected.empty()) {
-                        emit analysisReady(
-                            false,
-                            0,
-                            false,
-                            QString(),
-                            0.0,
-                            0.0,
-                            0.0,
-                            0.0,
-                            QVariantList(),
-                            QStringLiteral("COOLDOWN_HOLD"),
-                            0.0,
-                            0.0,
-                            0.0,
-                            0.0,
-                            0,
-                            QString(),
-                            QString(),
-                            QString(),
-                            0,
-                            0,
-                            QString(),
-                            0.0,
-                            detMs,
-                            QStringLiteral("COOLDOWN_HOLD"));
-                    } else {
-                        const cv::Rect &b = detected[0].box;
-                        emit analysisReady(
-                            true,
-                            1,
-                            true,
-                            QString(),
-                            b.x / fw,
-                            b.y / fh,
-                            b.width / fw,
-                            b.height / fh,
-                            toNormBoxList({b}, fw, fh),
-                            QStringLiteral("COOLDOWN_HOLD"),
-                            0.0,
-                            0.0,
-                            0.0,
-                            0.0,
-                            0,
-                            QString(),
-                            QString(),
-                            QString(),
-                            0,
-                            0,
-                            QString(),
-                            0.0,
-                            detMs,
-                            QStringLiteral("COOLDOWN_HOLD"));
-                    }
+                m_engine->detectAllFaces(activeFrame, detected, 320);
+                if (!m_gate.onWakeVerifyResult(activeFrame, detected, activeFrame.cols, activeFrame.rows, nowMs)) {
+                    const int sleepMs = (m_gate.mode() == InferenceGate::Mode::WakeVerify) ? 60 : 250;
+                    waitInterruptibly(sleepMs);
                     continue;
                 }
+                wasSleeping = false;
+                wasStandby = false;
+                forceAnalyzeThisFrame = true;
+                emit screenSleepChanged(false);
+            } else if (wasSleeping) {
+                wasSleeping = false;
+                emit screenSleepChanged(false);
+            }
+        } else if (wasSleeping) {
+            wasSleeping = false;
+            emit screenSleepChanged(false);
+        }
 
-                const FaceEngine::AnalysisResult res = m_engine->analyzeDetected(
-                    *activeFrame, detected, true, m_matchThreshold.load(), frame, true);
-                m_gate.onFullAnalysisDone(*activeFrame, res.faceFound, nowMs);
-                wasStandby = (m_gate.mode() == InferenceGate::Mode::Standby);
-                emitResult(res, wasStandby ? QStringLiteral("STANDBY") : QStringLiteral("ACTIVE"));
+        const qint64 minIntervalMs = std::max<qint64>(30, 1000 / std::max(1, m_inferenceFpsLimit.load()));
+        if (!forceAnalyzeThisFrame && inferTimer.isValid()) {
+            const qint64 elapsed = inferTimer.elapsed();
+            if (elapsed < minIntervalMs) {
+                waitInterruptibly(minIntervalMs - elapsed);
+                if (!m_running.load()) {
+                    break;
+                }
+                std::lock_guard<std::mutex> lock(m_inferMutex);
+                if (m_hasPendingInferFrame) {
+                    activeFrame = std::move(m_pendingInferFrame);
+                    rawFrame = std::move(m_pendingInferRawFrame);
+                    m_hasPendingInferFrame = false;
+                }
+            }
+        }
+        inferTimer.restart();
+
+        const qint64 nowMs = steadyNowMs();
+        const double fw = static_cast<double>(activeFrame.cols);
+        const double fh = static_cast<double>(activeFrame.rows);
+        const cv::Mat &livenessSource = rawFrame.empty() ? activeFrame : rawFrame;
+        const InferenceGate::TickAction action = m_gate.evaluateTick(activeFrame, nowMs);
+
+        if (action == InferenceGate::TickAction::SkipSleep) {
+            if (!wasSleeping) {
+                wasSleeping = true;
+                wasStandby = true;
+                emit screenSleepChanged(true);
+                emit analysisReady(
+                    false, 0, false, QString(), 0.0, 0.0, 0.0, 0.0, QVariantList(),
+                    QStringLiteral("NONE"), 0.0, 0.0, 0.0, 0.0, 0,
+                    QString(), QString(), QString(), 0, 0, QString(), 0.0, 0.0,
+                    QStringLiteral("SLEEP_SCREEN"));
+            }
+            continue;
+        }
+
+        if (action == InferenceGate::TickAction::SkipStandby) {
+            if (!wasStandby) {
+                wasStandby = true;
+                emit analysisReady(
+                    false,
+                    0,
+                    false,
+                    QString(),
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    QVariantList(),
+                    QStringLiteral("NONE"),
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0,
+                    QString(),
+                    QString(),
+                    QString(),
+                    0,
+                    0,
+                    QString(),
+                    0.0,
+                    0.0,
+                    QStringLiteral("STANDBY"));
+            }
+            continue;
+        }
+
+        auto emitAnalysis = [&](const FaceEngine::AnalysisResult &res, const QString &modeStr) {
+            if (res.faceFound) {
+                const bool qualityOk = (res.quality == FaceEngine::FaceQuality::Ok);
+                emit analysisReady(
+                    true,
+                    res.faceCount,
+                    qualityOk,
+                    res.qualityHint,
+                    res.box.x / fw,
+                    res.box.y / fh,
+                    res.box.width / fw,
+                    res.box.height / fh,
+                    toNormBoxList(res.allBoxes, fw, fh),
+                    res.liveness.statusCode(),
+                    res.liveness.paperScore,
+                    res.liveness.realScore,
+                    res.liveness.screenScore,
+                    res.liveness.bestConfidence(),
+                    res.matchedPersonId,
+                    res.matchedPersonUuid,
+                    res.matchedName,
+                    res.matchedPersonType,
+                    res.matchedValidFrom,
+                    res.matchedValidTo,
+                    res.matchedScheduleJson,
+                    res.similarity,
+                    res.elapsedMs,
+                    modeStr);
+            } else {
+                emit analysisReady(
+                    false,
+                    0,
+                    false,
+                    QString(),
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    QVariantList(),
+                    QStringLiteral("NONE"),
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0,
+                    QString(),
+                    QString(),
+                    QString(),
+                    0,
+                    0,
+                    QString(),
+                    0.0,
+                    res.elapsedMs,
+                    modeStr);
+            }
+        };
+
+        if (action == InferenceGate::TickAction::DetectOnly) {
+            wasStandby = false;
+            QElapsedTimer detTimer;
+            detTimer.start();
+            std::vector<FaceEngine::DetectedFace> detected;
+            m_engine->detectAllFaces(activeFrame, detected);
+            const double detMs = static_cast<double>(detTimer.nsecsElapsed()) / 1e6;
+            const auto holdEval = m_gate.evaluateDetectOnlyResult(detected, activeFrame.cols, activeFrame.rows);
+            if (holdEval == InferenceGate::HoldEvaluation::ContinueHold) {
+                if (detected.empty()) {
+                    emit analysisReady(
+                        false,
+                        0,
+                        false,
+                        QString(),
+                        0.0,
+                        0.0,
+                        0.0,
+                        0.0,
+                        QVariantList(),
+                        QStringLiteral("COOLDOWN_HOLD"),
+                        0.0,
+                        0.0,
+                        0.0,
+                        0.0,
+                        0,
+                        QString(),
+                        QString(),
+                        QString(),
+                        0,
+                        0,
+                        QString(),
+                        0.0,
+                        detMs,
+                        QStringLiteral("COOLDOWN_HOLD"));
+                } else {
+                    const cv::Rect &b = detected[0].box;
+                    emit analysisReady(
+                        true,
+                        1,
+                        true,
+                        QString(),
+                        b.x / fw,
+                        b.y / fh,
+                        b.width / fw,
+                        b.height / fh,
+                        toNormBoxList({b}, fw, fh),
+                        QStringLiteral("COOLDOWN_HOLD"),
+                        0.0,
+                        0.0,
+                        0.0,
+                        0.0,
+                        0,
+                        QString(),
+                        QString(),
+                        QString(),
+                        0,
+                        0,
+                        QString(),
+                        0.0,
+                        detMs,
+                        QStringLiteral("COOLDOWN_HOLD"));
+                }
                 continue;
             }
 
-            const FaceEngine::AnalysisResult res = m_engine->analyzeFrame(*activeFrame, true, m_matchThreshold.load(), frame);
-            m_gate.onFullAnalysisDone(*activeFrame, res.faceFound, nowMs);
+            const FaceEngine::AnalysisResult res = m_engine->analyzeDetected(
+                activeFrame, detected, true, m_matchThreshold.load(), livenessSource, true);
+            m_gate.onFullAnalysisDone(activeFrame, res.faceFound, nowMs);
             wasStandby = (m_gate.mode() == InferenceGate::Mode::Standby);
-            emitResult(res, wasStandby ? QStringLiteral("STANDBY") : QStringLiteral("ACTIVE"));
+            emitAnalysis(res, wasStandby ? QStringLiteral("STANDBY") : QStringLiteral("ACTIVE"));
+            continue;
         }
-    }
 
-    closeAutoExposure();
-    cap.release();
+        const FaceEngine::AnalysisResult res = m_engine->analyzeFrame(activeFrame, true, m_matchThreshold.load(), livenessSource);
+        m_gate.onFullAnalysisDone(activeFrame, res.faceFound, nowMs);
+        wasStandby = (m_gate.mode() == InferenceGate::Mode::Standby);
+        emitAnalysis(res, wasStandby ? QStringLiteral("STANDBY") : QStringLiteral("ACTIVE"));
+    }
 }
