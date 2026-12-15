@@ -820,12 +820,7 @@ void CameraWorker::runInferenceLoop()
     bool wasSleeping = false;
     bool detectWidthOk = false;
     const int envDetectWidth = qEnvironmentVariableIntValue("FACESENTINEL_DETECT_WIDTH", &detectWidthOk);
-#ifdef Q_OS_LINUX
-    const int defaultDetectWidth = 320;
-#else
-    const int defaultDetectWidth = 480;
-#endif
-    const int detectMaxWidth = detectWidthOk ? std::clamp(envDetectWidth, 160, 1280) : defaultDetectWidth;
+    const int detectMaxWidth = detectWidthOk ? std::clamp(envDetectWidth, 160, 1280) : 480;
 
     auto waitInterruptibly = [this](qint64 ms) {
         if (ms <= 0 || !m_running.load()) {

@@ -192,6 +192,7 @@ else
             echo "QT_ENABLE_HIGHDPI_SCALING=0"
             echo "QT_FONT_DPI=96"
             echo "FACESENTINEL_FB_DEV=${FB_DEV}"
+            echo "FACESENTINEL_DETECT_WIDTH=320"
             echo "DISPLAY="
         elif [[ "${PROFILE}" == "kiosk-eglfs" ]]; then
             echo "QT_QPA_PLATFORM=eglfs"
