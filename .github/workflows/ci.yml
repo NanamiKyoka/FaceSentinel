@@ -45,9 +45,9 @@ jobs:
         run: |
           apt-get update && apt-get install -y --no-install-recommends \
             ca-certificates curl build-essential cmake ninja-build pkg-config \
-            qt6-base-dev qt6-declarative-dev qt6-declarative-dev-tools qt6-websockets-dev \
+            qt6-base-dev qt6-declarative-dev qt6-declarative-dev-tools qt6-qmllint-plugins qt6-websockets-dev \
             qt6-qpa-plugins libqt6sql6-sqlite \
-            qml6-module-qtquick-controls qml6-module-qtquick-layouts qml6-module-qtquick-window \
+            qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts qml6-module-qtquick-window \
             libopencv-dev libpaho-mqtt-dev
 
       - name: Sync ONNX Models
@@ -60,12 +60,7 @@ jobs:
           ctest --test-dir build/linux-release --output-on-failure
 
       - name: Run QML Lint
-        run: |
-          MULTIARCH="$(dpkg-architecture -qDEB_HOST_MULTIARCH)"
-          /usr/lib/qt6/bin/qmllint \
-            -I build/linux-release/app \
-            -I "/usr/lib/${MULTIARCH}/qt6/qml" \
-            app/qml/Main.qml app/qml/Theme.qml app/qml/components/*.qml app/qml/views/*.qml
+        run: cmake --build --preset linux-release --target facesentinel_app_qmllint
 
   windows-edge:
     runs-on: windows-latest
@@ -92,7 +87,7 @@ jobs:
           $archiveDir = Join-Path "${{ runner.temp }}" "vcpkg-archives"
           New-Item -ItemType Directory -Path $archiveDir -Force | Out-Null
           $env:VCPKG_DEFAULT_BINARY_CACHE = $archiveDir
-          & "$vcpkgRoot\vcpkg.exe" install opencv4[core,dnn,imgcodecs,imgproc,objdetect,videoio]:x64-windows paho-mqtt:x64-windows
+          & "$vcpkgRoot\vcpkg.exe" install opencv4:x64-windows paho-mqtt:x64-windows
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "VCPKG_ROOT=$vcpkgRoot" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 

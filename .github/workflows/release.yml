@@ -94,7 +94,7 @@ jobs:
             ca-certificates curl build-essential cmake ninja-build pkg-config patchelf \
             qt6-base-dev qt6-declarative-dev qt6-websockets-dev \
             qt6-qpa-plugins libqt6sql6-sqlite \
-            qml6-module-qtquick-controls qml6-module-qtquick-layouts qml6-module-qtquick-window \
+            qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts qml6-module-qtquick-window \
             libopencv-dev libpaho-mqtt-dev
 
       - name: Build & Package Linux Edge (${{ matrix.arch }})
@@ -136,7 +136,7 @@ jobs:
           $archiveDir = Join-Path "${{ runner.temp }}" "vcpkg-archives"
           New-Item -ItemType Directory -Path $archiveDir -Force | Out-Null
           $env:VCPKG_DEFAULT_BINARY_CACHE = $archiveDir
-          & "$vcpkgRoot\vcpkg.exe" install opencv4[core,dnn,imgcodecs,imgproc,objdetect,videoio]:x64-windows paho-mqtt:x64-windows
+          & "$vcpkgRoot\vcpkg.exe" install opencv4:x64-windows paho-mqtt:x64-windows
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "VCPKG_ROOT=$vcpkgRoot" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
