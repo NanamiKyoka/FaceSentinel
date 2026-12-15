@@ -5,6 +5,8 @@
 #include <QSGSimpleTextureNode>
 #include <QSGTexture>
 
+#include <cmath>
+
 CameraPreviewItem::CameraPreviewItem(QQuickItem *parent)
     : QQuickItem(parent)
 {
@@ -127,9 +129,12 @@ QSGNode *CameraPreviewItem::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeDat
     }
 
     const QRectF target = computeTargetRect(img.size());
-    const bool oneToOne = qFuzzyCompare(target.width(), qreal(img.width()))
-        && qFuzzyCompare(target.height(), qreal(img.height()));
-    QSGTexture *tex = window()->createTextureFromImage(img);
+    const bool oneToOne = std::abs(target.width() - img.width()) <= 1.5
+        && std::abs(target.height() - img.height()) <= 1.5;
+    const QQuickWindow::CreateTextureOptions texOpts = img.hasAlphaChannel()
+        ? QQuickWindow::CreateTextureOptions()
+        : QQuickWindow::TextureIsOpaque;
+    QSGTexture *tex = window()->createTextureFromImage(img, texOpts);
     node->setTexture(tex);
     node->setFiltering(oneToOne ? QSGTexture::Nearest : QSGTexture::Linear);
     node->setRect(target);

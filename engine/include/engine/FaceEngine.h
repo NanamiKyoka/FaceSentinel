@@ -127,7 +127,8 @@ public:
                                 bool runRecognition = true,
                                 double matchThreshold = 0.363,
                                 const cv::Mat &livenessFrameBgr = cv::Mat(),
-                                bool runLiveness = true);
+                                bool runLiveness = true,
+                                int detectMaxWidth = 480);
 
     static QByteArray featureToBytes(const cv::Mat &feature);
     static cv::Mat bytesToFeature(const QByteArray &blob);

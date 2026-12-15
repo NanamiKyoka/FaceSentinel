@@ -36,6 +36,7 @@ public:
     double matchThreshold() const;
     void setScreenOffDelaySec(int delaySec);
     int screenOffDelaySec() const;
+    void setPreviewViewport(int width, int height, bool fillCrop);
     void wakeFromSleep();
     void enterSleepNow();
     void armCooldownHold(double cx, double cy, double w, double h, qint64 durationMs);
@@ -95,6 +96,10 @@ private:
     std::atomic<bool> m_running{false};
     std::atomic<int> m_inferenceFpsLimit{8};
     std::atomic<double> m_matchThreshold{0.363};
+    std::atomic<int> m_previewVpW{0};
+    std::atomic<int> m_previewVpH{0};
+    std::atomic<bool> m_previewFillCrop{false};
+    bool m_preferRgb16Preview = false;
     std::thread m_thread;
     std::thread m_inferThread;
 

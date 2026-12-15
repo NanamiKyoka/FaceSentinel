@@ -553,13 +553,14 @@ FaceEngine::AnalysisResult FaceEngine::analyzeFrame(const cv::Mat &frameBgr,
                                                     bool runRecognition,
                                                     double matchThreshold,
                                                     const cv::Mat &livenessFrameBgr,
-                                                    bool runLiveness)
+                                                    bool runLiveness,
+                                                    int detectMaxWidth)
 {
     QElapsedTimer timer;
     timer.start();
 
     std::vector<DetectedFace> detected;
-    if (!detectAllFaces(frameBgr, detected)) {
+    if (!detectAllFaces(frameBgr, detected, detectMaxWidth)) {
         AnalysisResult res;
         res.elapsedMs = static_cast<double>(timer.nsecsElapsed()) / 1e6;
         return res;

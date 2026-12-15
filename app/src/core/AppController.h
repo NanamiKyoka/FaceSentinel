@@ -44,6 +44,7 @@ class AppController : public QObject
     Q_PROPERTY(bool cameraActive READ cameraActive NOTIFY cameraStateChanged)
     Q_PROPERTY(QString cameraStatusText READ cameraStatusText NOTIFY cameraStateChanged)
     Q_PROPERTY(bool kioskMode READ kioskMode CONSTANT)
+    Q_PROPERTY(bool softwareRenderer READ softwareRenderer CONSTANT)
     Q_PROPERTY(bool smartSleepEnabled READ smartSleepEnabled WRITE setSmartSleepEnabled NOTIFY settingsChanged)
     Q_PROPERTY(int screenOffDelaySec READ screenOffDelaySec WRITE setScreenOffDelaySec NOTIFY settingsChanged)
     Q_PROPERTY(bool screenOff READ screenOff NOTIFY screenOffChanged)
@@ -125,6 +126,7 @@ public:
     bool cameraActive() const;
     QString cameraStatusText() const;
     bool kioskMode() const;
+    bool softwareRenderer() const;
     bool smartSleepEnabled() const;
     void setSmartSleepEnabled(bool enabled);
     int screenOffDelaySec() const;
@@ -198,6 +200,7 @@ public:
     Q_INVOKABLE void refreshDashboard();
     Q_INVOKABLE void toggleCamera();
     Q_INVOKABLE void setCameraRunning(bool running);
+    Q_INVOKABLE void setPreviewViewport(int width, int height, bool fillCrop);
     Q_INVOKABLE void wakeScreen();
     Q_INVOKABLE void sleepScreenNow();
     Q_INVOKABLE void reloadModels();

@@ -38,6 +38,12 @@ Item {
         }
     }
 
+    onVisibleChanged: {
+        if (visible && preview.width > 0 && preview.height > 0) {
+            AppController.setPreviewViewport(Math.round(preview.width), Math.round(preview.height), preview.fillCrop)
+        }
+    }
+
     Connections {
         target: AppController
         function onFrameAvailable(frame) {
@@ -168,6 +174,9 @@ Item {
                         CameraPreviewItem {
                             id: preview
                             anchors.fill: parent
+                            onWidthChanged: if (root.visible && width > 0 && height > 0) AppController.setPreviewViewport(Math.round(width), Math.round(height), fillCrop)
+                            onHeightChanged: if (root.visible && width > 0 && height > 0) AppController.setPreviewViewport(Math.round(width), Math.round(height), fillCrop)
+                            Component.onCompleted: if (root.visible && width > 0 && height > 0) AppController.setPreviewViewport(Math.round(width), Math.round(height), fillCrop)
                         }
 
                         Rectangle {

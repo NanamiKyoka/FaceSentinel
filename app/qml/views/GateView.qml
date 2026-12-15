@@ -40,6 +40,12 @@ Item {
         }
     }
 
+    onVisibleChanged: {
+        if (visible && preview.width > 0 && preview.height > 0) {
+            AppController.setPreviewViewport(Math.round(preview.width), Math.round(preview.height), preview.fillCrop)
+        }
+    }
+
     Timer {
         interval: 1000
         running: root.visible
@@ -145,7 +151,7 @@ Item {
             Rectangle {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                radius: Theme.radiusMd
+                radius: AppController.softwareRenderer ? 0 : Theme.radiusMd
                 color: Theme.cameraWell
                 border.width: 1
                 border.color: Theme.borderSubtle
@@ -155,6 +161,9 @@ Item {
                     id: preview
                     anchors.fill: parent
                     fillCrop: true
+                    onWidthChanged: if (root.visible && width > 0 && height > 0) AppController.setPreviewViewport(Math.round(width), Math.round(height), fillCrop)
+                    onHeightChanged: if (root.visible && width > 0 && height > 0) AppController.setPreviewViewport(Math.round(width), Math.round(height), fillCrop)
+                    Component.onCompleted: if (root.visible && width > 0 && height > 0) AppController.setPreviewViewport(Math.round(width), Math.round(height), fillCrop)
                 }
 
                 Rectangle {
@@ -166,9 +175,9 @@ Item {
                     width: Math.round(guideW)
                     height: Math.round(guideH)
                     color: "transparent"
-                    border.width: 1.5
-                    border.color: Qt.rgba(Theme.accentPrimary.r, Theme.accentPrimary.g, Theme.accentPrimary.b, 0.65)
-                    radius: Theme.radiusLg
+                    border.width: 1
+                    border.color: AppController.softwareRenderer ? Theme.accentPrimary : Qt.rgba(Theme.accentPrimary.r, Theme.accentPrimary.g, Theme.accentPrimary.b, 0.65)
+                    radius: AppController.softwareRenderer ? 0 : Theme.radiusLg
                 }
 
                 Repeater {

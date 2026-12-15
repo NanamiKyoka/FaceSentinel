@@ -7,6 +7,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QSize>
 
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
@@ -79,6 +80,17 @@ CameraWorker::CameraWorker(FaceEngine *engine, QObject *parent)
     : QObject(parent)
     , m_engine(engine)
 {
+    const QString rgb16Env = qEnvironmentVariable("FACESENTINEL_PREVIEW_RGB16").trimmed();
+    if (rgb16Env == QStringLiteral("1")) {
+        m_preferRgb16Preview = true;
+    } else if (rgb16Env == QStringLiteral("0")) {
+        m_preferRgb16Preview = false;
+    } else {
+        const QString quickBackend = qEnvironmentVariable("QT_QUICK_BACKEND").trimmed().toLower();
+        const QString qpa = qEnvironmentVariable("QT_QPA_PLATFORM").trimmed().toLower();
+        m_preferRgb16Preview = (quickBackend == QStringLiteral("software"))
+            || qpa.startsWith(QStringLiteral("linuxfb"));
+    }
 }
 
 CameraWorker::~CameraWorker()
@@ -171,6 +183,15 @@ void CameraWorker::setScreenOffDelaySec(int delaySec)
 int CameraWorker::screenOffDelaySec() const
 {
     return static_cast<int>(m_gate.screenOffDelayMs() / 1000);
+}
+
+void CameraWorker::setPreviewViewport(int width, int height, bool fillCrop)
+{
+    if (width > 0 && height > 0) {
+        m_previewVpW.store(width);
+        m_previewVpH.store(height);
+    }
+    m_previewFillCrop.store(fillCrop);
 }
 
 void CameraWorker::wakeFromSleep()
@@ -689,7 +710,8 @@ void CameraWorker::runLoop()
 
     cv::Mat frame;
     cv::Mat enhanced;
-    cv::Mat rgb;
+    cv::Mat previewBgr;
+    cv::Mat previewOut;
     while (m_running.load()) {
         if (!staticFrame.empty()) {
             frame = staticFrame.clone();
@@ -756,9 +778,32 @@ void CameraWorker::runLoop()
             m_latestRawFrame = safeRaw;
         }
 
-        cv::cvtColor(*activeFrame, rgb, cv::COLOR_BGR2RGB);
-        QImage qimg(rgb.data, rgb.cols, rgb.rows, static_cast<int>(rgb.step), QImage::Format_RGB888);
-        emit frameReady(qimg.copy());
+        if (m_preferRgb16Preview) {
+            int vpW = m_previewVpW.load();
+            int vpH = m_previewVpH.load();
+            if (vpW <= 0 || vpH <= 0) {
+                vpW = 320;
+                vpH = 240;
+            }
+            const Qt::AspectRatioMode mode = m_previewFillCrop.load()
+                ? Qt::KeepAspectRatioByExpanding
+                : Qt::KeepAspectRatio;
+            QSize target = QSize(activeFrame->cols, activeFrame->rows).scaled(QSize(vpW, vpH), mode);
+            int outW = std::clamp(target.width(), 64, activeFrame->cols);
+            int outH = std::clamp(target.height(), 64, activeFrame->rows);
+            if (outW == activeFrame->cols && outH == activeFrame->rows) {
+                cv::cvtColor(*activeFrame, previewOut, cv::COLOR_BGR2BGR565);
+            } else {
+                cv::resize(*activeFrame, previewBgr, cv::Size(outW, outH), 0, 0, cv::INTER_LINEAR);
+                cv::cvtColor(previewBgr, previewOut, cv::COLOR_BGR2BGR565);
+            }
+            QImage qimg(previewOut.data, previewOut.cols, previewOut.rows, static_cast<int>(previewOut.step), QImage::Format_RGB16);
+            emit frameReady(qimg.copy());
+        } else {
+            cv::cvtColor(*activeFrame, previewOut, cv::COLOR_BGR2RGB);
+            QImage qimg(previewOut.data, previewOut.cols, previewOut.rows, static_cast<int>(previewOut.step), QImage::Format_RGB888);
+            emit frameReady(qimg.copy());
+        }
 
         submitInferenceFrame(safeActive, safeRaw);
     }
@@ -773,6 +818,14 @@ void CameraWorker::runInferenceLoop()
     QElapsedTimer inferTimer;
     bool wasStandby = false;
     bool wasSleeping = false;
+    bool detectWidthOk = false;
+    const int envDetectWidth = qEnvironmentVariableIntValue("FACESENTINEL_DETECT_WIDTH", &detectWidthOk);
+#ifdef Q_OS_LINUX
+    const int defaultDetectWidth = 320;
+#else
+    const int defaultDetectWidth = 480;
+#endif
+    const int detectMaxWidth = detectWidthOk ? std::clamp(envDetectWidth, 160, 1280) : defaultDetectWidth;
 
     auto waitInterruptibly = [this](qint64 ms) {
         if (ms <= 0 || !m_running.load()) {
@@ -975,7 +1028,7 @@ void CameraWorker::runInferenceLoop()
             QElapsedTimer detTimer;
             detTimer.start();
             std::vector<FaceEngine::DetectedFace> detected;
-            m_engine->detectAllFaces(activeFrame, detected);
+            m_engine->detectAllFaces(activeFrame, detected, detectMaxWidth);
             const double detMs = static_cast<double>(detTimer.nsecsElapsed()) / 1e6;
             const auto holdEval = m_gate.evaluateDetectOnlyResult(detected, activeFrame.cols, activeFrame.rows);
             if (holdEval == InferenceGate::HoldEvaluation::ContinueHold) {
@@ -1044,7 +1097,8 @@ void CameraWorker::runInferenceLoop()
             continue;
         }
 
-        const FaceEngine::AnalysisResult res = m_engine->analyzeFrame(activeFrame, true, m_matchThreshold.load(), livenessSource);
+        const FaceEngine::AnalysisResult res = m_engine->analyzeFrame(
+            activeFrame, true, m_matchThreshold.load(), livenessSource, true, detectMaxWidth);
         m_gate.onFullAnalysisDone(activeFrame, res.faceFound, nowMs);
         wasStandby = (m_gate.mode() == InferenceGate::Mode::Standby);
         emitAnalysis(res, wasStandby ? QStringLiteral("STANDBY") : QStringLiteral("ACTIVE"));

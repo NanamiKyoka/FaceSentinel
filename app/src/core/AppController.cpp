@@ -302,6 +302,13 @@ bool AppController::kioskMode() const
     return qEnvironmentVariableIntValue("FACESENTINEL_KIOSK") == 1;
 }
 
+bool AppController::softwareRenderer() const
+{
+    const QString quickBackend = qEnvironmentVariable("QT_QUICK_BACKEND").trimmed().toLower();
+    const QString qpa = qEnvironmentVariable("QT_QPA_PLATFORM").trimmed().toLower();
+    return quickBackend == QStringLiteral("software") || qpa.startsWith(QStringLiteral("linuxfb"));
+}
+
 bool AppController::smartSleepEnabled() const
 {
     return m_smartSleepEnabled;
@@ -761,6 +768,11 @@ void AppController::setCameraRunning(bool running)
     } else if (!running && m_camera.isRunning()) {
         m_camera.stop();
     }
+}
+
+void AppController::setPreviewViewport(int width, int height, bool fillCrop)
+{
+    m_camera.setPreviewViewport(width, height, fillCrop);
 }
 
 void AppController::wakeScreen()
