@@ -32,12 +32,12 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "[3/5] Building Windows C++/Qt targets & running CTest..."
 $buildDir = Join-Path $root "build\windows-msvc-release"
+$configureStep = ""
 if (-not (Test-Path $buildDir)) {
-    & $tc.CMakeExe --preset windows-msvc-release
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    $configureStep = """$($tc.CMakeExe)"" --preset windows-msvc-release && "
 }
 
-cmd /c "call ""$($tc.VsVars64)"" && ""$($tc.CMakeExe)"" --build ""$buildDir"" -j 8 && ""$ctestExe"" --test-dir ""$buildDir"" --output-on-failure"
+cmd /c "call ""$($tc.VsVars64)"" && $configureStep""$($tc.CMakeExe)"" --build ""$buildDir"" -j 8 && ""$ctestExe"" --test-dir ""$buildDir"" --output-on-failure"
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "[4/5] Running qmllint..."
