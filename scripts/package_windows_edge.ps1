@@ -58,6 +58,14 @@ if ($tc.VcpkgInstalled) {
     }
 }
 
+if ($tc.OpenCVBinDir -and (Test-Path $tc.OpenCVBinDir)) {
+    Get-ChildItem -Path $tc.OpenCVBinDir -Filter "*.dll" | Where-Object {
+        $_.Name -notmatch 'd\.dll$' -and ($_.Name -like 'opencv_world*' -or $_.Name -like 'opencv_videoio_ffmpeg*')
+    } | ForEach-Object {
+        Copy-Item $_.FullName -Destination $stageDir -Force
+    }
+}
+
 $modelsDst = Join-Path $stageDir "models"
 New-Item -ItemType Directory -Path $modelsDst | Out-Null
 Copy-Item (Join-Path $root "models\manifest.json") -Destination $modelsDst -Force

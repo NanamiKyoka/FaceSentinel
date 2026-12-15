@@ -61,6 +61,33 @@ function Resolve-VcpkgInstalledDir {
     return Resolve-FirstExistingPath $candidates
 }
 
+function Resolve-OpenCVDir {
+    if ($env:OpenCV_DIR -and (Test-Path (Join-Path $env:OpenCV_DIR "OpenCVConfig.cmake"))) { return $env:OpenCV_DIR }
+    if ($env:OPENCV_DIR -and (Test-Path (Join-Path $env:OPENCV_DIR "OpenCVConfig.cmake"))) { return $env:OPENCV_DIR }
+    return Resolve-FirstExistingPath @(
+        "C:\opencv\build\x64\vc16\lib",
+        "C:\opencv\build",
+        "D:\opencv\build\x64\vc16\lib",
+        "D:\opencv\build"
+    )
+}
+
+function Resolve-OpenCVBinDir {
+    param([string]$OpenCVDir = "")
+    if ($env:OPENCV_BIN_DIR -and (Test-Path $env:OPENCV_BIN_DIR)) { return $env:OPENCV_BIN_DIR }
+    $candidates = @()
+    if ($OpenCVDir) {
+        $candidates += (Join-Path (Split-Path -Parent $OpenCVDir) "bin")
+        $candidates += (Join-Path $OpenCVDir "x64\vc16\bin")
+        $candidates += (Join-Path $OpenCVDir "bin")
+    }
+    $candidates += @(
+        "C:\opencv\build\x64\vc16\bin",
+        "D:\opencv\build\x64\vc16\bin"
+    )
+    return Resolve-FirstExistingPath $candidates
+}
+
 function Resolve-CMakeExe {
     if ($env:CMAKE_EXE -and (Test-Path $env:CMAKE_EXE)) { return $env:CMAKE_EXE }
     $cmd = Get-Command cmake -ErrorAction SilentlyContinue
@@ -103,12 +130,22 @@ function Resolve-VsVars64 {
 function Initialize-FaceSentinelToolchainEnv {
     $qtPrefix = Resolve-QtPrefixDir
     $vcpkgInstalled = Resolve-VcpkgInstalledDir
+    $openCVDir = Resolve-OpenCVDir
+    $openCVBinDir = Resolve-OpenCVBinDir -OpenCVDir $openCVDir
     $ninjaDir = Resolve-NinjaDir
+
+    if ($qtPrefix -and -not $env:QT_DIR) {
+        $env:QT_DIR = $qtPrefix
+    }
+    if ($openCVDir -and -not $env:OpenCV_DIR) {
+        $env:OpenCV_DIR = $openCVDir
+    }
 
     $prefixParts = @()
     if ($env:CMAKE_PREFIX_PATH) { $prefixParts += $env:CMAKE_PREFIX_PATH.Split(";", [System.StringSplitOptions]::RemoveEmptyEntries) }
     if ($qtPrefix -and ($prefixParts -notcontains $qtPrefix)) { $prefixParts += $qtPrefix }
     if ($vcpkgInstalled -and ($prefixParts -notcontains $vcpkgInstalled)) { $prefixParts += $vcpkgInstalled }
+    if ($openCVDir -and ($prefixParts -notcontains $openCVDir)) { $prefixParts += $openCVDir }
     if ($prefixParts.Count -gt 0) {
         $env:CMAKE_PREFIX_PATH = ($prefixParts -join ";")
     }
@@ -117,6 +154,7 @@ function Initialize-FaceSentinelToolchainEnv {
     if ($ninjaDir) { $pathAdditions += $ninjaDir }
     if ($qtPrefix) { $pathAdditions += (Join-Path $qtPrefix "bin") }
     if ($vcpkgInstalled) { $pathAdditions += (Join-Path $vcpkgInstalled "bin") }
+    if ($openCVBinDir) { $pathAdditions += $openCVBinDir }
     if ($pathAdditions.Count -gt 0) {
         $env:PATH = ($pathAdditions -join ";") + ";" + $env:PATH
     }
@@ -124,6 +162,8 @@ function Initialize-FaceSentinelToolchainEnv {
     return @{
         QtPrefix       = $qtPrefix
         VcpkgInstalled = $vcpkgInstalled
+        OpenCVDir      = $openCVDir
+        OpenCVBinDir   = $openCVBinDir
         NinjaDir       = $ninjaDir
         CMakeExe       = Resolve-CMakeExe
         VsVars64       = Resolve-VsVars64

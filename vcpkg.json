@@ -3,20 +3,6 @@
   "name": "facesentinel",
   "version-string": "0.3.0",
   "dependencies": [
-    {
-      "name": "opencv4",
-      "default-features": false,
-      "features": [
-        "dnn",
-        "dshow",
-        "fs",
-        "intrinsics",
-        "jpeg",
-        "msmf",
-        "png",
-        "thread"
-      ]
-    },
     "paho-mqtt"
   ]
 }

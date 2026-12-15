@@ -131,15 +131,42 @@ jobs:
           archives: qtbase qtdeclarative qtquickcontrols2 qtshadertools qtwebsockets
           cache: "true"
 
+      - name: Cache OpenCV Prebuilt
+        uses: actions/cache@v4
+        with:
+          path: C:\opencv
+          key: windows-opencv-4.10.0-vc16
+
+      - name: Setup OpenCV Prebuilt (4.10.0)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (-not (Test-Path "C:\opencv\build\x64\vc16\lib\OpenCVConfig.cmake")) {
+            $exe = Join-Path "${{ runner.temp }}" "opencv-4.10.0-windows.exe"
+            Invoke-WebRequest -Uri "https://github.com/opencv/opencv/releases/download/4.10.0/opencv-4.10.0-windows.exe" -OutFile $exe
+            & 7z x $exe -oC:\ -y | Out-Null
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Remove-Item $exe -Force -ErrorAction SilentlyContinue
+          }
+          $cvLibDir = "C:\opencv\build\x64\vc16\lib"
+          $cvBinDir = "C:\opencv\build\x64\vc16\bin"
+          if (-not (Test-Path (Join-Path $cvLibDir "OpenCVConfig.cmake"))) {
+            throw "OpenCVConfig.cmake not found at $cvLibDir"
+          }
+          "OpenCV_DIR=$cvLibDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "OPENCV_DIR=$cvLibDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "OPENCV_BIN_DIR=$cvBinDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       - name: Cache vcpkg Binary Archives
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/vcpkg-archives
           key: ${{ runner.os }}-vcpkg-x64-rel-${{ hashFiles('vcpkg.json', 'cmake/vcpkg-triplets/**') }}
 
-      - name: Install OpenCV & Paho MQTT via vcpkg
+      - name: Install Paho MQTT via vcpkg
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
           $vcpkgRoot = if ($env:VCPKG_INSTALLATION_ROOT) { $env:VCPKG_INSTALLATION_ROOT } else { "C:\vcpkg" }
           $archiveDir = Join-Path "${{ runner.temp }}" "vcpkg-archives"
           New-Item -ItemType Directory -Path $archiveDir -Force | Out-Null
@@ -171,13 +198,17 @@ jobs:
       - name: Build & Package Windows Edge
         shell: pwsh
         run: |
-          $env:QT_DIR = $env:Qt6_DIR
+          $ErrorActionPreference = "Stop"
           . .\scripts\common.ps1
-          $null = Initialize-FaceSentinelToolchainEnv
+          $tc = Initialize-FaceSentinelToolchainEnv
+          if (-not $tc.QtPrefix) { throw "Qt6 SDK prefix not resolved" }
           $jobs = [Math]::Max(2, [int]$env:NUMBER_OF_PROCESSORS)
           cmake --preset windows-msvc-release -DBUILD_TESTS=OFF
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build --preset windows-msvc-release --target facesentinel_app -j $jobs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\scripts\package_windows_edge.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - uses: actions/upload-artifact@v4
         with:
