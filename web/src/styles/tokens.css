@@ -1,0 +1,107 @@
+:root {
+  color-scheme: light;
+
+  --canvas: #F6F4EF;
+  --surface: #FFFFFF;
+  --surface-subtle: #EFECE5;
+  --surface-header: #F9F8F5;
+  --surface-row-hover: #FAF9F6;
+  --surface-hover: #EAE6DD;
+  --border-subtle: #E6E2D8;
+  --border-strong: #CFC9BC;
+
+  --ink-primary: #181816;
+  --ink-secondary: #57554E;
+  --ink-muted: #8C887E;
+
+  --accent-primary: #165B46;
+  --accent-hover: #114736;
+  --accent-soft: #E7F1ED;
+  --accent-fg: #FFFFFF;
+
+  --status-success: #1A7A52;
+  --status-success-bg: #E9F5EF;
+  --status-success-border: rgba(26, 122, 82, 0.22);
+
+  --status-warning: #A6630B;
+  --status-warning-bg: #FDF3E3;
+  --status-warning-border: rgba(166, 99, 11, 0.24);
+
+  --status-danger: #BD3528;
+  --status-danger-bg: #FDECEB;
+  --status-danger-border: rgba(189, 53, 40, 0.24);
+
+  --status-info: #295C82;
+  --status-info-bg: #EAF2F8;
+  --status-info-border: rgba(41, 92, 130, 0.22);
+
+  --backdrop-ink: rgba(24, 24, 22, 0.16);
+  --shadow-overlay: 0 8px 24px -4px rgba(24, 24, 22, 0.08), 0 0 0 1px rgba(24, 24, 22, 0.06);
+
+  --font-sans: 'Inter', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', system-ui, sans-serif;
+  --font-display: 'Instrument Serif', 'Source Han Serif SC', 'Noto Serif SC', Georgia, serif;
+  --font-mono: 'JetBrains Mono', 'Geist Mono', 'SFMono-Regular', ui-monospace, monospace;
+
+  --text-base: 14px;
+  --text-table: 13px;
+  --text-meta: 12px;
+  --line-height-cjk: 1.6;
+  --line-height-tight: 1.25;
+
+  --radius-none: 0px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+
+  --space-unit: 4px;
+  --sidebar-expanded: 224px;
+  --sidebar-collapsed: 56px;
+  --topbar-height: 48px;
+  --drawer-width: 520px;
+  --table-row-height: 44px;
+  --table-row-compact: 36px;
+
+  --motion-fast: 120ms cubic-bezier(0.2, 0, 0, 1);
+  --motion-standard: 180ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+[data-theme='dark'] {
+  color-scheme: dark;
+
+  --canvas: #141412;
+  --surface: #1C1B18;
+  --surface-subtle: #24231F;
+  --surface-header: #21201C;
+  --surface-row-hover: #25241F;
+  --surface-hover: #2C2B26;
+  --border-subtle: #2E2D28;
+  --border-strong: #45433C;
+
+  --ink-primary: #F2F0E9;
+  --ink-secondary: #A6A298;
+  --ink-muted: #706D65;
+
+  --accent-primary: #2F9E7A;
+  --accent-hover: #3BB58D;
+  --accent-soft: #172E26;
+  --accent-fg: #0E1A15;
+
+  --status-success: #45B884;
+  --status-success-bg: #162820;
+  --status-success-border: rgba(69, 184, 132, 0.28);
+
+  --status-warning: #E09B3D;
+  --status-warning-bg: #2A2115;
+  --status-warning-border: rgba(224, 155, 61, 0.28);
+
+  --status-danger: #E6685C;
+  --status-danger-bg: #2C1816;
+  --status-danger-border: rgba(230, 104, 92, 0.3);
+
+  --status-info: #629FCA;
+  --status-info-bg: #17242E;
+  --status-info-border: rgba(98, 159, 202, 0.28);
+
+  --backdrop-ink: rgba(12, 12, 10, 0.48);
+  --shadow-overlay: 0 8px 24px -4px rgba(10, 10, 8, 0.36), 0 0 0 1px rgba(242, 240, 233, 0.08);
+}
