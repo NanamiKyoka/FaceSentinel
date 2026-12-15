@@ -46,6 +46,7 @@ jobs:
           apt-get update && apt-get install -y --no-install-recommends \
             ca-certificates curl build-essential cmake ninja-build pkg-config \
             qt6-base-dev qt6-declarative-dev qt6-declarative-dev-tools qt6-websockets-dev \
+            qt6-qpa-plugins libqt6sql6-sqlite \
             qml6-module-qtquick-controls qml6-module-qtquick-layouts qml6-module-qtquick-window \
             libopencv-dev libpaho-mqtt-dev
 
@@ -78,17 +79,22 @@ jobs:
           modules: qtwebsockets
           archives: qtbase qtdeclarative qtquickcontrols2 qtshadertools qtwebsockets
 
-      - name: Setup vcpkg
-        uses: lukka/run-vcpkg@v11
+      - name: Cache vcpkg Binary Archives
+        uses: actions/cache@v4
         with:
-          vcpkgGitCommitId: "2025.03.19"
-          vcpkgDirectory: "${{ github.workspace }}/vcpkg"
-          doNotUpdateToolchain: true
+          path: ${{ runner.temp }}/vcpkg-archives
+          key: ${{ runner.os }}-vcpkg-x64-opencv4-paho-${{ hashFiles('.github/workflows/ci.yml') }}
 
       - name: Install OpenCV & Paho MQTT via vcpkg
         shell: pwsh
         run: |
-          & "${{ github.workspace }}\vcpkg\vcpkg.exe" install opencv4[core,dnn,imgcodecs,imgproc,objdetect,videoio]:x64-windows paho-mqtt:x64-windows
+          $vcpkgRoot = if ($env:VCPKG_INSTALLATION_ROOT) { $env:VCPKG_INSTALLATION_ROOT } else { "C:\vcpkg" }
+          $archiveDir = Join-Path "${{ runner.temp }}" "vcpkg-archives"
+          New-Item -ItemType Directory -Path $archiveDir -Force | Out-Null
+          $env:VCPKG_DEFAULT_BINARY_CACHE = $archiveDir
+          & "$vcpkgRoot\vcpkg.exe" install opencv4[core,dnn,imgcodecs,imgproc,objdetect,videoio]:x64-windows paho-mqtt:x64-windows
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "VCPKG_ROOT=$vcpkgRoot" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Sync ONNX Models
         shell: pwsh
@@ -103,7 +109,6 @@ jobs:
         shell: pwsh
         run: |
           $env:QT_DIR = $env:Qt6_DIR
-          $env:VCPKG_ROOT = "${{ github.workspace }}\vcpkg"
           . .\scripts\common.ps1
           $null = Initialize-FaceSentinelToolchainEnv
           cmake --preset windows-msvc-release
