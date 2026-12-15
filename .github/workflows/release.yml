@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
 
 jobs:
   docker-images:
@@ -66,8 +67,99 @@ jobs:
           name: updater-binaries
           path: dist/facesentinel-updater-*
 
+  package-linux-edge:
+    needs: [package-updater]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    container:
+      image: debian:trixie-slim
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: updater-binaries
+          path: updater-bin
+
+      - name: Install Build Dependencies
+        run: |
+          apt-get update && apt-get install -y --no-install-recommends \
+            ca-certificates curl build-essential cmake ninja-build pkg-config \
+            qt6-base-dev qt6-declarative-dev qt6-websockets-dev \
+            libopencv-dev libpaho-mqtt-dev
+
+      - name: Build & Package Linux Edge (${{ matrix.arch }})
+        run: |
+          mkdir -p build
+          cp "updater-bin/facesentinel-updater-linux-${{ matrix.arch }}" "build/facesentinel-updater-${{ matrix.arch }}"
+          chmod +x "build/facesentinel-updater-${{ matrix.arch }}"
+          cmake --preset linux-release -DBUILD_TESTS=OFF
+          cmake --build --preset linux-release --target facesentinel_app -j"$(nproc)"
+          FACESENTINEL_ARCH="${{ matrix.arch }}" bash ./scripts/package_linux_edge.sh build/linux-release dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-edge-${{ matrix.arch }}
+          path: dist/facesentinel-edge-linux-${{ matrix.arch }}.tar.gz
+
+  package-windows-edge:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Qt 6
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.8.3"
+          modules: qtwebsockets
+          archives: qtbase qtdeclarative qtquickcontrols2 qtshadertools qtwebsockets
+
+      - name: Setup vcpkg
+        uses: lukka/run-vcpkg@v11
+        with:
+          vcpkgGitCommitId: "2025.03.19"
+          vcpkgDirectory: "${{ github.workspace }}/vcpkg"
+          doNotUpdateToolchain: true
+
+      - name: Install OpenCV & Paho MQTT via vcpkg
+        shell: pwsh
+        run: |
+          & "${{ github.workspace }}\vcpkg\vcpkg.exe" install opencv4[core,dnn,imgcodecs,imgproc,objdetect,videoio]:x64-windows paho-mqtt:x64-windows
+
+      - name: Sync ONNX Models
+        shell: pwsh
+        run: .\scripts\sync_models.ps1
+
+      - name: Setup MSVC & Build
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Build & Package Windows Edge
+        shell: pwsh
+        run: |
+          $env:QT_DIR = $env:Qt6_DIR
+          $env:VCPKG_ROOT = "${{ github.workspace }}\vcpkg"
+          . .\scripts\common.ps1
+          $null = Initialize-FaceSentinelToolchainEnv
+          cmake --preset windows-msvc-release -DBUILD_TESTS=OFF
+          cmake --build --preset windows-msvc-release --target facesentinel_app -j 4
+          .\scripts\package_windows_edge.ps1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-edge-x64
+          path: build/dist/facesentinel-edge-windows-x64.zip
+
   release-assets:
-    needs: [docker-images, package-updater]
+    needs: [docker-images, package-updater, package-linux-edge, package-windows-edge]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -75,9 +167,15 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
+          merge-multiple: true
+
+      - name: Generate Checksums
+        working-directory: artifacts
+        run: sha256sum * > SHA256SUMS.txt
 
       - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: artifacts/**/*
+          files: artifacts/*
           generate_release_notes: true

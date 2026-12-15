@@ -34,7 +34,7 @@ jobs:
           cd hub && go test ./...
           cd ../updater && go test ./...
 
-  linux-extractor:
+  linux-edge:
     runs-on: ubuntu-latest
     container:
       image: debian:trixie-slim
@@ -44,16 +44,27 @@ jobs:
       - name: Install Build Dependencies
         run: |
           apt-get update && apt-get install -y --no-install-recommends \
-            ca-certificates curl build-essential cmake ninja-build pkg-config qt6-base-dev libopencv-dev
+            ca-certificates curl build-essential cmake ninja-build pkg-config \
+            qt6-base-dev qt6-declarative-dev qt6-declarative-dev-tools qt6-websockets-dev \
+            qml6-module-qtquick-controls qml6-module-qtquick-layouts qml6-module-qtquick-window \
+            libopencv-dev libpaho-mqtt-dev
 
       - name: Sync ONNX Models
         run: sh ./scripts/sync_models.sh
 
-      - name: Configure, Build & Test Engine
+      - name: Configure, Build & Test Edge + Engine
         run: |
-          cmake --preset linux-extractor-release -DBUILD_TESTS=ON
-          cmake --build build/linux-extractor-release -j"$(nproc)"
-          ctest --test-dir build/linux-extractor-release --output-on-failure
+          cmake --preset linux-release
+          cmake --build --preset linux-release -j"$(nproc)"
+          ctest --test-dir build/linux-release --output-on-failure
+
+      - name: Run QML Lint
+        run: |
+          MULTIARCH="$(dpkg-architecture -qDEB_HOST_MULTIARCH)"
+          /usr/lib/qt6/bin/qmllint \
+            -I build/linux-release/app \
+            -I "/usr/lib/${MULTIARCH}/qt6/qml" \
+            app/qml/Main.qml app/qml/Theme.qml app/qml/components/*.qml app/qml/views/*.qml
 
   windows-edge:
     runs-on: windows-latest
@@ -88,7 +99,7 @@ jobs:
         with:
           arch: x64
 
-      - name: Configure, Build & Test
+      - name: Configure, Build, Test & Package
         shell: pwsh
         run: |
           $env:QT_DIR = $env:Qt6_DIR
@@ -98,4 +109,7 @@ jobs:
           cmake --preset windows-msvc-release
           cmake --build --preset windows-msvc-release -j 4
           ctest --test-dir build/windows-msvc-release --output-on-failure
+          $qmlFiles = Get-ChildItem -Path "app\qml" -Recurse -Filter "*.qml" | Select-Object -ExpandProperty FullName
+          & (Join-Path $env:QT_DIR "bin\qmllint.exe") -I "build\windows-msvc-release\app" $qmlFiles
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\scripts\package_windows_edge.ps1
