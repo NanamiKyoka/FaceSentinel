@@ -35,20 +35,30 @@ function Resolve-QtPrefixDir {
 function Resolve-VcpkgInstalledDir {
     param([string]$Triplet = "x64-windows")
     if ($env:VCPKG_INSTALLED_DIR -and (Test-Path $env:VCPKG_INSTALLED_DIR)) { return $env:VCPKG_INSTALLED_DIR }
+    $triplets = @($Triplet)
+    if ($Triplet -eq "x64-windows") {
+        $triplets = @("x64-windows-release", "x64-windows")
+    }
     if ($env:VCPKG_ROOT) {
-        $p = Join-Path $env:VCPKG_ROOT "installed\$Triplet"
-        if (Test-Path $p) { return $p }
+        foreach ($t in $triplets) {
+            $p = Join-Path $env:VCPKG_ROOT "installed\$t"
+            if (Test-Path $p) { return $p }
+        }
     }
     $vcpkgCmd = Get-Command vcpkg -ErrorAction SilentlyContinue
     if ($vcpkgCmd) {
-        $p = Join-Path (Split-Path -Parent $vcpkgCmd.Source) "installed\$Triplet"
-        if (Test-Path $p) { return $p }
+        foreach ($t in $triplets) {
+            $p = Join-Path (Split-Path -Parent $vcpkgCmd.Source) "installed\$t"
+            if (Test-Path $p) { return $p }
+        }
     }
-    return Resolve-FirstExistingPath @(
-        "C:\vcpkg\installed\$Triplet",
-        "D:\vcpkg\installed\$Triplet",
-        "$env:USERPROFILE\vcpkg\installed\$Triplet"
-    )
+    $candidates = @()
+    foreach ($t in $triplets) {
+        $candidates += "C:\vcpkg\installed\$t"
+        $candidates += "D:\vcpkg\installed\$t"
+        $candidates += "$env:USERPROFILE\vcpkg\installed\$t"
+    }
+    return Resolve-FirstExistingPath $candidates
 }
 
 function Resolve-CMakeExe {

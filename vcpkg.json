@@ -1,0 +1,22 @@
+{
+  "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
+  "name": "facesentinel",
+  "version-string": "0.3.0",
+  "dependencies": [
+    {
+      "name": "opencv4",
+      "default-features": false,
+      "features": [
+        "dnn",
+        "dshow",
+        "fs",
+        "intrinsics",
+        "jpeg",
+        "msmf",
+        "png",
+        "thread"
+      ]
+    },
+    "paho-mqtt"
+  ]
+}

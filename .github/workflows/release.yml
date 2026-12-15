@@ -114,6 +114,13 @@ jobs:
   package-windows-edge:
     runs-on: windows-latest
     steps:
+      - name: Exclude Build Paths from Windows Defender
+        shell: pwsh
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath "${{ github.workspace }}", "C:\vcpkg", "${{ runner.temp }}" -ErrorAction SilentlyContinue
+          } catch {}
+
       - uses: actions/checkout@v4
 
       - name: Setup Qt 6
@@ -122,12 +129,13 @@ jobs:
           version: "6.8.3"
           modules: qtwebsockets
           archives: qtbase qtdeclarative qtquickcontrols2 qtshadertools qtwebsockets
+          cache: "true"
 
       - name: Cache vcpkg Binary Archives
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/vcpkg-archives
-          key: ${{ runner.os }}-vcpkg-x64-opencv4-paho-${{ hashFiles('.github/workflows/release.yml') }}
+          key: ${{ runner.os }}-vcpkg-x64-rel-${{ hashFiles('vcpkg.json', 'cmake/vcpkg-triplets/**') }}
 
       - name: Install OpenCV & Paho MQTT via vcpkg
         shell: pwsh
@@ -136,9 +144,20 @@ jobs:
           $archiveDir = Join-Path "${{ runner.temp }}" "vcpkg-archives"
           New-Item -ItemType Directory -Path $archiveDir -Force | Out-Null
           $env:VCPKG_DEFAULT_BINARY_CACHE = $archiveDir
-          & "$vcpkgRoot\vcpkg.exe" install opencv4:x64-windows paho-mqtt:x64-windows
+          $installedRoot = Join-Path $vcpkgRoot "installed"
+          & "$vcpkgRoot\vcpkg.exe" install `
+            --triplet=x64-windows-release `
+            --overlay-triplets=cmake/vcpkg-triplets `
+            --x-install-root="$installedRoot"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "VCPKG_ROOT=$vcpkgRoot" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "VCPKG_INSTALLED_DIR=$(Join-Path $installedRoot 'x64-windows-release')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Cache ONNX Models
+        uses: actions/cache@v4
+        with:
+          path: models/*.onnx
+          key: onnx-models-${{ hashFiles('models/manifest.json') }}
 
       - name: Sync ONNX Models
         shell: pwsh
@@ -155,8 +174,9 @@ jobs:
           $env:QT_DIR = $env:Qt6_DIR
           . .\scripts\common.ps1
           $null = Initialize-FaceSentinelToolchainEnv
+          $jobs = [Math]::Max(2, [int]$env:NUMBER_OF_PROCESSORS)
           cmake --preset windows-msvc-release -DBUILD_TESTS=OFF
-          cmake --build --preset windows-msvc-release --target facesentinel_app -j 4
+          cmake --build --preset windows-msvc-release --target facesentinel_app -j $jobs
           .\scripts\package_windows_edge.ps1
 
       - uses: actions/upload-artifact@v4

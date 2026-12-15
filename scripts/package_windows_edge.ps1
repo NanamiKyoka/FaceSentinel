@@ -2,7 +2,8 @@ param(
     [string]$BuildDir = "",
     [string]$OutputDir = "",
     [switch]$IncludeModels = $true,
-    [switch]$IncludeExtractor = $false
+    [switch]$IncludeExtractor = $false,
+    [switch]$SkipArchive = $false
 )
 
 $ErrorActionPreference = "Stop"
@@ -81,7 +82,18 @@ if "%FACESENTINEL_DATA_DIR%"=="" set FACESENTINEL_DATA_DIR=%ROOT_DIR%data
 "@
 Set-Content -Path (Join-Path $stageDir "start_edge.bat") -Value $launcher -Encoding ASCII
 
+if ($SkipArchive) {
+    Write-Host "Staged Windows edge bundle (archive skipped): $stageDir"
+    exit 0
+}
+
 $zipPath = Join-Path $OutputDir "$stageName.zip"
 if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
-Compress-Archive -Path $stageDir -DestinationPath $zipPath -CompressionLevel Optimal
+$tarExe = Get-Command tar.exe -ErrorAction SilentlyContinue
+if ($tarExe) {
+    & $tarExe.Source -a -c -f $zipPath -C $OutputDir $stageName
+    if ($LASTEXITCODE -ne 0) { throw "tar.exe archive failed with exit code $LASTEXITCODE" }
+} else {
+    Compress-Archive -Path $stageDir -DestinationPath $zipPath -CompressionLevel Optimal
+}
 Write-Host "Packaged Windows edge bundle: $zipPath"
