@@ -30,7 +30,7 @@ SERVICES=()
 if [[ "${PROFILE}" == "rk3399-imx219" ]]; then
     SERVICES+=(facesentinel-camera.service)
 fi
-if [[ "${PROFILE}" != "headless" && "${PROFILE}" != "kiosk-x11" ]] && command -v Xvfb >/dev/null 2>&1; then
+if [[ "${PROFILE}" != "headless" && "${PROFILE}" != "kiosk-x11" && "${PROFILE}" != "kiosk-linuxfb" ]] && command -v Xvfb >/dev/null 2>&1; then
     SERVICES+=(facesentinel-xvfb.service)
     if command -v x11vnc >/dev/null 2>&1; then
         SERVICES+=(facesentinel-vnc.service)
@@ -38,7 +38,7 @@ if [[ "${PROFILE}" != "headless" && "${PROFILE}" != "kiosk-x11" ]] && command -v
 fi
 SERVICES+=(facesentinel-app.service facesentinel-updater.service)
 
-chmod +x "${SCRIPT_DIR}/init_camera.sh" "${SCRIPT_DIR}/kiosk_x11_pre.sh" "${SCRIPT_DIR}/kiosk_x11_post.sh" 2>/dev/null || true
+chmod +x "${SCRIPT_DIR}/init_camera.sh" "${SCRIPT_DIR}/kiosk_x11_pre.sh" "${SCRIPT_DIR}/kiosk_x11_post.sh" "${SCRIPT_DIR}/kiosk_linuxfb_pre.sh" "${SCRIPT_DIR}/kiosk_linuxfb_post.sh" 2>/dev/null || true
 
 NEED_RELOAD=0
 for svc in "${SERVICES[@]}"; do
@@ -57,7 +57,7 @@ if [[ "${NEED_RELOAD}" -eq 1 ]]; then
     systemctl daemon-reload
 fi
 
-if [[ "${PROFILE}" != "headless" && "${PROFILE}" != "kiosk-x11" ]] && [[ ! -f /etc/facesentinel-vnc.pass ]] && command -v x11vnc >/dev/null 2>&1; then
+if [[ "${PROFILE}" != "headless" && "${PROFILE}" != "kiosk-x11" && "${PROFILE}" != "kiosk-linuxfb" ]] && [[ ! -f /etc/facesentinel-vnc.pass ]] && command -v x11vnc >/dev/null 2>&1; then
     VNC_PASS="${FACESENTINEL_VNC_PASS:-1234}"
     x11vnc -storepasswd "${VNC_PASS}" /etc/facesentinel-vnc.pass >/dev/null
     chmod 600 /etc/facesentinel-vnc.pass
@@ -87,7 +87,7 @@ for svc in "${SERVICES[@]}"; do
     printf "  %-30s %s\n" "${svc}" "$(systemctl is-active "${svc}" || true)"
 done
 echo
-if [[ "${PROFILE}" != "headless" && "${PROFILE}" != "kiosk-x11" ]] && systemctl is-active --quiet facesentinel-vnc.service 2>/dev/null; then
+if [[ "${PROFILE}" != "headless" && "${PROFILE}" != "kiosk-x11" && "${PROFILE}" != "kiosk-linuxfb" ]] && systemctl is-active --quiet facesentinel-vnc.service 2>/dev/null; then
     echo "VNC 预览      : ${HOST_IP}:5901"
 fi
 echo "Web 管理后台  : http://${HOST_IP}:${HTTP_PORT}"

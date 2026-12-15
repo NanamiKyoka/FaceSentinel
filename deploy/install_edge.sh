@@ -24,6 +24,7 @@ VNC_PASS=""
 VNC_ALLOW=""
 KIOSK_USER=""
 KIOSK_DISPLAY=":0"
+FB_DEV="/dev/fb0"
 KIOSK_MODE=0
 SCREEN_OFF_SEC=""
 CAMERA_WIDTH=""
@@ -36,7 +37,7 @@ usage() {
 FaceSentinel Linux Edge Installer
 Usage: $0 [options]
   --prefix <dir>           Install base directory (default: /opt/facesentinel)
-  --profile <name>         generic | rk3399-imx219 | headless | kiosk-x11 (default: generic)
+  --profile <name>         generic | rk3399-imx219 | headless | kiosk-x11 | kiosk-linuxfb (default: generic)
   --version <ver>          Initial release version label (default: 0.3.0)
   --hub-url <url>          Hub HTTP URL (optional; preserves device.json when omitted)
   --mqtt-broker <uri>      MQTT Broker URI (optional; preserves device.json when omitted)
@@ -49,8 +50,9 @@ Usage: $0 [options]
   --gpio-chip <path>       Linux GPIO character device (e.g. /dev/gpiochip0)
   --gpio-line <num>        Linux GPIO line offset
   --gpio-pin <num>         Legacy sysfs GPIO pin number
-  --kiosk-user <user>      Desktop user owning physical X11 session for kiosk-x11
+  --kiosk-user <user>      Desktop/kiosk user owning display session for kiosk-x11 / kiosk-linuxfb
   --display <disp>         X11 DISPLAY for kiosk-x11 (default: :0)
+  --fb <dev>               Framebuffer device for kiosk-linuxfb (default: /dev/fb0)
   --kiosk                  Enable compact gate kiosk UI (FACESENTINEL_KIOSK=1)
   --screen-off-sec <sec>   Smart screen-off idle delay in seconds
   --keep-env               Preserve existing edge.env if present
@@ -78,6 +80,7 @@ while [[ $# -gt 0 ]]; do
         --gpio-pin) GPIO_PIN="$2"; shift 2 ;;
         --kiosk-user) KIOSK_USER="$2"; shift 2 ;;
         --display) KIOSK_DISPLAY="$2"; shift 2 ;;
+        --fb) FB_DEV="$2"; shift 2 ;;
         --kiosk) KIOSK_MODE=1; shift ;;
         --screen-off-sec) SCREEN_OFF_SEC="$2"; shift 2 ;;
         --keep-env) KEEP_ENV=1; shift ;;
@@ -90,7 +93,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 case "${PROFILE}" in
-    generic|rk3399-imx219|headless|kiosk-x11) ;;
+    generic|rk3399-imx219|headless|kiosk-x11|kiosk-linuxfb) ;;
     *) echo "[ERROR] Invalid --profile: ${PROFILE}" >&2; exit 1 ;;
 esac
 
@@ -127,7 +130,11 @@ if [[ "${PROJECT_ROOT}" != "${PREFIX}" ]]; then
     fi
 fi
 
-bash "${PREFIX}/deploy/setup_ota_layout.sh" "${PREFIX}" "${VERSION}"
+if [[ "${KEEP_ENV}" -eq 1 && "${PROJECT_ROOT}" == "${PREFIX}" && -L "${PREFIX}/current" && -x "${PREFIX}/current/bin/facesentinel_app" ]]; then
+    :
+else
+    bash "${PREFIX}/deploy/setup_ota_layout.sh" "${PREFIX}" "${VERSION}"
+fi
 
 ENV_FILE="${PREFIX}/data/edge.env"
 if [[ "${KEEP_ENV}" -eq 1 && -f "${ENV_FILE}" ]]; then
@@ -177,6 +184,15 @@ else
         if [[ "${PROFILE}" == "headless" ]]; then
             echo "QT_QPA_PLATFORM=offscreen"
             echo "DISPLAY="
+        elif [[ "${PROFILE}" == "kiosk-linuxfb" ]]; then
+            echo "QT_QPA_PLATFORM=linuxfb:fb=${FB_DEV}"
+            echo "QT_QUICK_BACKEND=software"
+            echo "QT_QPA_FB_HIDECURSOR=1"
+            echo "QT_QPA_FB_FORCE_FULLSCREEN=1"
+            echo "QT_ENABLE_HIGHDPI_SCALING=0"
+            echo "QT_FONT_DPI=96"
+            echo "FACESENTINEL_FB_DEV=${FB_DEV}"
+            echo "DISPLAY="
         fi
         if [[ -d "${PREFIX}/lib" ]]; then
             echo "LD_LIBRARY_PATH=${PREFIX}/lib"
@@ -195,14 +211,14 @@ if [[ -n "${VNC_ALLOW}" ]]; then
     echo "VNC_EXTRA_ARGS=-allow ${VNC_ALLOW}" > "${PREFIX}/data/vnc.env"
 fi
 
-if [[ "${PROFILE}" != "headless" && "${PROFILE}" != "kiosk-x11" ]] && [[ -n "${VNC_PASS}" ]] && command -v x11vnc >/dev/null 2>&1; then
+if [[ "${PROFILE}" != "headless" && "${PROFILE}" != "kiosk-x11" && "${PROFILE}" != "kiosk-linuxfb" ]] && [[ -n "${VNC_PASS}" ]] && command -v x11vnc >/dev/null 2>&1; then
     x11vnc -storepasswd "${VNC_PASS}" /etc/facesentinel-vnc.pass >/dev/null
     chmod 600 /etc/facesentinel-vnc.pass
 fi
 
 SERVICES=()
 [[ "${PROFILE}" == "rk3399-imx219" ]] && SERVICES+=(facesentinel-camera.service)
-if [[ "${PROFILE}" != "headless" && "${PROFILE}" != "kiosk-x11" ]] && command -v Xvfb >/dev/null 2>&1; then
+if [[ "${PROFILE}" != "headless" && "${PROFILE}" != "kiosk-x11" && "${PROFILE}" != "kiosk-linuxfb" ]] && command -v Xvfb >/dev/null 2>&1; then
     SERVICES+=(facesentinel-xvfb.service)
     command -v x11vnc >/dev/null 2>&1 && SERVICES+=(facesentinel-vnc.service)
 fi
@@ -213,7 +229,8 @@ for svc in "${SERVICES[@]}"; do
 done
 
 DROPIN_DIR="/etc/systemd/system/facesentinel-app.service.d"
-if [[ "${PROFILE}" == "kiosk-x11" ]]; then
+rm -f "${DROPIN_DIR}/kiosk-x11.conf" "${DROPIN_DIR}/kiosk-linuxfb.conf"
+if [[ "${PROFILE}" == "kiosk-x11" || "${PROFILE}" == "kiosk-linuxfb" ]]; then
     if [[ -z "${KIOSK_USER}" ]]; then
         KIOSK_USER="${SUDO_USER:-}"
     fi
@@ -228,7 +245,8 @@ if [[ "${PROFILE}" == "kiosk-x11" ]]; then
     [[ -n "${KIOSK_HOME}" ]] || KIOSK_HOME="/home/${KIOSK_USER}"
 
     mkdir -p "${DROPIN_DIR}"
-    cat > "${DROPIN_DIR}/kiosk-x11.conf" <<EOF
+    if [[ "${PROFILE}" == "kiosk-x11" ]]; then
+        cat > "${DROPIN_DIR}/kiosk-x11.conf" <<EOF
 [Unit]
 After=network-online.target display-manager.service
 Wants=display-manager.service
@@ -241,11 +259,26 @@ Environment=XAUTHORITY=${KIOSK_HOME}/.Xauthority
 ExecStartPre=${PREFIX}/deploy/kiosk_x11_pre.sh
 ExecStopPost=-${PREFIX}/deploy/kiosk_x11_post.sh
 EOF
+    else
+        cat > "${DROPIN_DIR}/kiosk-linuxfb.conf" <<EOF
+[Unit]
+After=network-online.target systemd-udev-settle.service
+Wants=systemd-udev-settle.service
+
+[Service]
+User=${KIOSK_USER}
+Group=${KIOSK_GROUP}
+Environment=DISPLAY=
+Environment=QT_QPA_PLATFORM=linuxfb:fb=${FB_DEV}
+Environment=QT_QPA_FB_HIDECURSOR=1
+Environment=QT_QPA_FB_FORCE_FULLSCREEN=1
+ExecStartPre=+${PREFIX}/deploy/kiosk_linuxfb_pre.sh
+ExecStopPost=-+${PREFIX}/deploy/kiosk_linuxfb_post.sh
+EOF
+    fi
     chown -R "${KIOSK_USER}:${KIOSK_GROUP}" "${PREFIX}/data"
     chown "root:${KIOSK_GROUP}" "${ENV_FILE}"
     chmod 640 "${ENV_FILE}"
-else
-    rm -f "${DROPIN_DIR}/kiosk-x11.conf"
 fi
 
 systemctl daemon-reload
